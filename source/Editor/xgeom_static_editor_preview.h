@@ -528,6 +528,7 @@ namespace xgeom_static_editor::preview
         // The wire frame, the grid and the tangent/binormal/normal lines, in display colors over the tone-mapped image
         void DrawOverlays(xgpu::cmd_buffer& CmdBuffer, geom& Geom) noexcept
         {
+            if (m_RenderView.m_OverlayPhase == 0) return;     // (the first overlay pass is for a grid fill: this preview's fill is the lit ground)
             auto& S = m_Settings;
 
             // The grid's lines and axes over the lit ground (xeditor_tools::grid, as the Level and the skin previews): they follow what is under them
