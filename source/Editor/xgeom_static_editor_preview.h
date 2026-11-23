@@ -12,6 +12,7 @@
 #include "dependencies/xLIONRender/src/xlionrender.h"
 #include "source/Tools/xgpu_xcore_bitmap_helpers.h"
 #include "dependencies/xeditor_tools/src/xeditor_tools_camera.h"
+#include "dependencies/xeditor_tools/src/xeditor_tools_grid.h"
 #include "plugins/xmaterial_instance.plugin/source/xmaterial_instance_xgpu_rsc_loader.h"
 #include "plugins/xmaterial_instance.plugin/source/xmaterial_instance_runtime.h"
 #include "plugins/xmaterial.plugin/source/xmaterial_runtime.h"
@@ -84,6 +85,9 @@ namespace xgeom_static_editor::preview
         // The renderer the lit geometry goes through (one instance per runtime: the preview and each thumbnail renderer own theirs)
         xlionrender::instance                   m_Renderer;
         xlionrender::render_view                m_RenderView;
+        xeditor_tools::grid                     m_Grid;                 // the grid's lines and axes, the same as every editor's (Tomas 2026-11-23: "make the grid standard across all editors"); the lit ground under them is the renderer's
+        float                                   m_GridY     = 0.0f;     // where Render put the ground this frame
+        bool                                    m_bGridDrawn = false;
         xlionrender::mesh_id                    m_Mesh;
         const geom*                             m_pMeshGeom = nullptr;  // the geometry m_Mesh was made from (Render rebuilds for another one)
         bool                                    m_bGIReady = false;     // the mesh has its surfels (the first GI view after a load)
@@ -128,6 +132,8 @@ namespace xgeom_static_editor::preview
             m_Settings.clear();
             if (!Ok(m_Renderer.Init(Device, bThumbnail ? xlionrender::instance::setup::Preview() : xlionrender::instance::setup{}))) return false;      // (a thumbnail's: a small shadow pool, no probes)
             m_RenderView.m_Background = { 0.45f, 0.45f, 0.45f, 1.0f };     // the grey the preview and the thumbnails always had
+            if (!m_Grid.Init(Device, false)) return false;
+            m_Grid.m_FillAlpha = 0.0f;                                      // (the fill is the lit ground below: only the lines and the axes)
             {   // the ground: the unit square in XZ facing up (Render scales it to the geometry), receiving only
                 const auto V = [](float x, float z) { return xlionrender::vertex{ .m_Pos = { x, 0, z }, .m_UV = { x + 0.5f, z + 0.5f }, .m_Color = 0xFFFFFFFFu, .m_Normal = { 0, 1, 0 }, .m_Tangent = { 1, 0, 0, 1 } }; };
                 const auto Verts = std::array{ V(-0.5f, -0.5f), V(0.5f, -0.5f), V(0.5f, 0.5f), V(-0.5f, 0.5f) };
@@ -272,6 +278,7 @@ namespace xgeom_static_editor::preview
             ReleaseMaterials();
             xresource::g_Mgr.ReleaseRef(m_EnvRef);
             if (m_bReady) m_Renderer.DestroyView(m_RenderView);
+            m_Grid.Release();
             xeditor::DestroyGpu( m_pDevice, m_NormalInstance, m_WireInstance
                                , m_NormalPipeline, m_WirePipeline
                                , m_DefaultTexture );
@@ -398,6 +405,7 @@ namespace xgeom_static_editor::preview
                 xeditor::scale_reference::TransformBox(m_PendingL2W, BoxMin, BoxMax);
                 const float Y    = S.m_bGridToYMin ? BoxMin.m_Y : 0;
                 const float Size = std::max(200.0f, 10.0f * (BoxMax - BoxMin).Length());
+                m_GridY = Y; m_bGridDrawn = S.m_View.getPosition().m_Y >= Y;
                 if (S.m_View.getPosition().m_Y >= Y)    // front face only: from below the ground there is no grid (as xeditor_tools' grid)
                 // a hair below the plane (a thousandth of the view distance: 1 mm at 1 m), so a face of the geometry ON it (a flat base, the grid
                 // moved to its lowest point) always wins instead of z-fighting with the ground; too small to see as a gap
@@ -521,6 +529,14 @@ namespace xgeom_static_editor::preview
         void DrawOverlays(xgpu::cmd_buffer& CmdBuffer, geom& Geom) noexcept
         {
             auto& S = m_Settings;
+
+            // The grid's lines and axes over the lit ground (xeditor_tools::grid, as the Level and the skin previews): they follow what is under them
+            if (m_bGridDrawn)
+            {
+                const auto& J = m_RenderView.m_JitterNdc;
+                m_Grid.Draw(CmdBuffer, S.m_View.getW2C(), S.m_View.getPosition(), xmath::fmat4::fromZero(), m_GridY
+                           , { J.m_X * 0.5f * float(m_RenderView.m_Width), J.m_Y * 0.5f * float(m_RenderView.m_Height) }, &m_RenderView.m_OverlaySource);
+            }
 
             // Everything is drawn relative to the camera
             const auto L2w = xmath::fmat4::fromTranslation(-S.m_View.getPosition());
