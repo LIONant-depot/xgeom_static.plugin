@@ -916,6 +916,9 @@ namespace xgeom_static
         // The imported instances go in the slots nobody has assigned
         SyncMaterialSlots(Owner);
 
+        // The merged mesh is named after the file it comes from (the user may rename it): an empty name was an error (Tomas 2026-11-27)
+        if (m_bMergeAllMeshes && m_AllMeshesDetails.m_Name.empty() && !m_ImportAsset.empty()) m_AllMeshesDetails.m_Name = NameOfFile(m_ImportAsset);
+
         return Messages;
     }
 }
