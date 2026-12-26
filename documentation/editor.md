@@ -19,6 +19,8 @@ frame's UI is rendered, then draws the lit scene from the preview panel's render
 The generic half (document, `SetProperty`, `Save`, `Compile`, `Undo`, the window and its dock space) is `xeditor::descriptor_editor`
 (`source/Tools/Editor/xeditor_descriptor_editor.h` in the xGPU tree); this depot adds what is specific to static geometry.
 
+**Human** (in the preview's own bar) stands a person of 1.8 m beside the model, with the model's height and its length written along two lines, in metres, or in centimetres under one.
+
 ## Commands
 
 Run as `<resource name>\<Command>` (see `list`) or `ResourceEditorCommand -Asset <guid> -Cmd "<command>"`. Paths, values and node paths are text, in quotes.
