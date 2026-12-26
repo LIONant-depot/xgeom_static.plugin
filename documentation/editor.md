@@ -19,7 +19,7 @@ frame's UI is rendered, then draws the lit scene from the preview panel's render
 The generic half (document, `SetProperty`, `Save`, `Compile`, `Undo`, the window and its dock space) is `xeditor::descriptor_editor`
 (`source/Tools/Editor/xeditor_descriptor_editor.h` in the xGPU tree); this depot adds what is specific to static geometry.
 
-**Human** (in the preview's own bar) stands a person of 1.8 m beside the model, with the model's height and its length written along two lines, in metres, or in centimetres under one.
+**Human** (in the preview's own bar) stands a person of 1.8 m beside the model, with the model's height and its length written along two lines, in metres, or in centimetres under one. The camera moves back until both are in the picture, and returns when the person is hidden again; if you have moved it meanwhile, it stays where you put it.
 
 ## Commands
 
@@ -36,7 +36,7 @@ Run as `<resource name>\<Command>` (see `list`) or `ResourceEditorCommand -Asset
 | `Save`, `Compile` | save the descriptor; validate, save and queue the compile |
 | `Undo`, `Redo` | |
 | `CompileStatus [-Lines n]` | how the last compile went: state, unsaved changes, validation errors, the end of the log |
-| `SetCamera [-Yaw -Pitch -Distance -Target x,y,z]`, `GetCamera`, `FrameSubject` | the preview camera (degrees), read back, or refitted to the subject (view state, not undoable) |
+| `SetCamera [-Yaw -Pitch -Distance -Target x,y,z] [-Human true\|false]`, `GetCamera`, `FrameSubject` | the preview camera (degrees), read back, or refitted to the subject (view state, not undoable). `-Human`: the Human button |
 | `ListPreview [-Filter]`, `SetPreview -Path -Value` | the preview settings (the ones on the Rendering Options panel), by the paths `ListPreview` prints; an enum takes its item name |
 | `SetImportMaterials -On true\|false` | imports the materials and textures of the model or stops (undoable): the slots nobody assigned take the imported instances, or give them back |
 | `DuplicateImportedMaterial -Slot i -Instance hex` | copies a slot's imported Material Instance into a resource of the project (next to the geometry) and makes it the slot's override (undoable) |

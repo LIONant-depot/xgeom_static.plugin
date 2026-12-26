@@ -302,7 +302,7 @@ namespace xgeom_static_editor
                                   , [this](bool bHorizontal, float ButtonHeight)
                                     {
                                         xeditor::mesh_budget::Buttons(m_MeshBudget, bHorizontal, ButtonHeight, static_cast<int>(m_Preview.m_Renderer.getNotDrawn().size()));
-                                        xeditor::scale_reference::Button(bHorizontal, ButtonHeight);
+                                        xeditor::scale_reference::Button(bHorizontal, ButtonHeight, &m_Preview.m_Settings.m_Distance);
                                         xeditor::transform_gizmo::Buttons(m_Gizmo, bHorizontal, ButtonHeight);
                                     });
         }
@@ -359,6 +359,7 @@ namespace xgeom_static_editor
             {   // the human scale reference: 1.8 m beside the mesh as drawn (the Scale being edited)
                 xmath::fvec3 BoxMin = pGeom->m_BBox.m_Min, BoxMax = pGeom->m_BBox.m_Max;
                 xeditor::scale_reference::TransformBox(m_Preview.m_PendingL2W, BoxMin, BoxMax);
+                xeditor::scale_reference::FrameBeside(m_Preview.m_Settings.m_Distance, m_Preview.m_Settings.m_CameraTarget, m_Preview.m_Settings.m_View, Min, Avail, BoxMin, BoxMax);
                 xeditor::scale_reference::DrawBesideBox(*ImGui::GetWindowDrawList(), m_Preview.m_Settings.m_View.getW2C(), m_Preview.m_Settings.m_View.getPosition(), Min, Avail, BoxMin, BoxMax);
             }
             m_Preview.DrawOverlay();
