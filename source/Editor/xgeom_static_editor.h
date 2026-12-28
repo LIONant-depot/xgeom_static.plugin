@@ -291,22 +291,29 @@ namespace xgeom_static_editor
             auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
             if (!parts_panel::IsParts(Desc.m_ImportAsset)) { m_Parts.m_bLive = false; return; }
             m_Parts.Sync(std::format(L"{}/{}", xresource_editor::g_LibMgr.m_ProjectPath, Desc.m_ImportAsset));
+            if (Desc.m_bMergeAllMeshes && Desc.m_AllMeshesDetails.m_Name.empty() && m_Parts.m_Why.empty() && !m_Parts.m_Source.m_Name.empty())
+            {   // a model just made from a parts file: the final mesh takes the file's own name, so it compiles without one more thing to type
+                Desc.m_AllMeshesDetails.m_Name = m_Parts.m_Source.m_Name;
+                m_Document.m_bDirty = true;
+            }
             const auto Change = m_Parts.Draw(Desc, [this] { return m_Document.Snapshot(); });
             m_Parts.Follow(Desc);
-            if (Change == parts_panel::change::none) return;
+            if (Change == parts_panel::change::none)
+            {
+                if (m_Parts.WantsCompile(Desc)) (void)m_Undo.Query("Compile");     // the sliders stand somewhere else than the compiled model and nobody holds one
+                return;
+            }
             m_Document.m_bDirty = true;
             if (Change != parts_panel::change::let_go) return;
 
             // The release becomes the command a person or a test could have typed: the descriptor goes back to where the drag began, the
             // command sets the value from there, so its undo is the state before the drag (Desc is not valid past the Restore)
-            const bool bGood = m_Parts.m_Live.m_Errors.empty() || !m_Parts.m_bLive;
             if (!m_Parts.m_Before.empty()) m_Document.Restore(m_Parts.m_Before);
             const std::string Line = m_Parts.m_bEditToFile ? std::format("SetPartsParameter -Name {} -Value file", xeditor::Quote(m_Parts.m_EditName))
                                                            : std::format("SetPartsParameter -Name {} -Value {}", xeditor::Quote(m_Parts.m_EditName), m_Parts.m_EditValue);
             xeditor::LogConsole(Line, xeditor::log_source::User);
-            if (auto Err = m_Undo.Execute(Line); !Err.empty()) { xeditor::NotifyToast(std::format("edit failed: {}", Err)); return; }
-            if (bGood) (void)m_Undo.Query("Compile");      // a model the checks refuse is not sent to the compiler: its lines say why
-        }
+            if (auto Err = m_Undo.Execute(Line); !Err.empty()) xeditor::NotifyToast(std::format("edit failed: {}", Err));
+        }       // the compile starts on the next frame (WantsCompile), as it does after an undo
 
         // The import part of the descriptor (xmaterial_instance_import_editor.h)
         static xmaterial_instance::import::editor::slots GetImportSlots(xresource_pipeline::descriptor::base& Base) noexcept

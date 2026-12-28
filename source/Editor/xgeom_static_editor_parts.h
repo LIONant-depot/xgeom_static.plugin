@@ -5,9 +5,12 @@
 // The sliders of a model written as a parts file (.xparts). The file's parameters become one row each, with the file's own limits.
 // A value that differs from the file's is the only thing the descriptor keeps (descriptor::m_PartsParams). While a slider moves the
 // model is worked out again by the parts library itself and drawn flat over the preview; when it is let go the real compile runs.
+// A parameter with a Step in the file (1 for a count) moves on its steps only.
 #include "dependencies/xtextfile/source/xtextfile.h"
 #include "plugins/xgeom_static.plugin/source/Compiler/xparts.h"
 #include "plugins/xgeom_static.plugin/source/xgeom_static_descriptor.h"
+#include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_editor_parts_raster.h"
+#include <cstring>
 #include <filesystem>
 
 namespace xgeom_static_editor
@@ -31,6 +34,20 @@ namespace xgeom_static_editor
         std::string                     m_PendingSig;           // those of the compile that is running
         std::string                     m_LiveSig;              // those m_Live was worked out for
         bool                            m_bSigKnown = false;
+        std::string                     m_AskedSig;             // those a compile was last asked for by Follow (asked once: a failed compile is not asked again)
+        bool                            m_bHeld     = false;    // a hand is on a slider
+        int                             m_LiveSerial = 0;       // counts the times m_Live was worked out
+
+        // The quick picture, kept until the view or the model changes
+        struct picture
+        {
+            float                                   m_Key[34] = {};
+            int                                     m_Serial  = -1, m_W = 0, m_H = 0, m_Cell = 1;
+            std::vector<parts_raster::tri>          m_Tris;
+            std::vector<parts_raster::run>          m_Runs;
+            parts_raster::buffers                   m_Buffers;
+        };
+        mutable picture                 m_Picture;
 
         static bool IsParts(const std::wstring& Asset) noexcept
         {
@@ -75,7 +92,7 @@ namespace xgeom_static_editor
         // The descriptor's parameter values as one text: two models are the same when theirs are
         std::string Sig(const xgeom_static::descriptor& Desc) const noexcept
         {
-            std::string Out;
+            std::string Out = "|";       // never empty: an empty m_PendingSig or m_AskedSig means "none", also when every value is the file's own
             for (auto& P : m_Source.m_Params) if (IsChanged(Desc, P)) Out += std::format("{}={};", P.m_Name, ValueOf(Desc, P));
             return Out;
         }
@@ -91,14 +108,25 @@ namespace xgeom_static_editor
             if (!m_bLive || Now != m_LiveSig) { Evaluate(Desc); m_LiveSig = Now; }
             m_bLive = true;
         }
+
+        // -> true once for each state of the sliders that is not the compiled one and that no hand is on: the editor then compiles.
+        // This is what starts the compile after a drag, after an undo or a redo and after a typed SetPartsParameter alike.
+        bool WantsCompile(const xgeom_static::descriptor& Desc) noexcept
+        {
+            if (!m_bLive || m_bHeld || !m_Live.m_Errors.empty()) return false;      // a model the checks refuse is not sent to the compiler: its lines say why
+            const auto Now = Sig(Desc);
+            if (Now == m_CompiledSig || Now == m_PendingSig || Now == m_AskedSig) return false;
+            m_AskedSig = Now;
+            return true;
+        }
         void OnCompileStarted(const xgeom_static::descriptor& Desc) noexcept { m_PendingSig = Sig(Desc); }
-        void OnCompiled() noexcept { m_CompiledSig = m_PendingSig; m_bSigKnown = true; }
+        void OnCompiled() noexcept { m_CompiledSig = m_PendingSig; m_bSigKnown = true; m_AskedSig.clear(); }
 
         void Evaluate(const xgeom_static::descriptor& Desc) noexcept
         {
             std::map<std::string, float> Sliders;
             for (auto& P : m_Source.m_Params) if (IsChanged(Desc, P)) Sliders[P.m_Name] = ValueOf(Desc, P);
-            m_Live = xparts::Evaluate(m_Source, Sliders);
+            m_Live = xparts::Evaluate(m_Source, Sliders); ++m_LiveSerial;
         }
 
         // The rows. Says whether a slider moved (the descriptor already has the new value) or was let go (time to compile)
@@ -112,6 +140,7 @@ namespace xgeom_static_editor
             const float Full   = ImGui::GetContentRegionAvail().x;
             const float LabelW = std::min(Full * 0.34f, 160.0f);
             const float ResetW = ImGui::GetFrameHeight();
+            m_bHeld = false;
             ImGui::PushID("PartsParams");
             for (auto& P : m_Source.m_Params)
             {
@@ -126,9 +155,20 @@ namespace xgeom_static_editor
                 ImGui::SameLine(LabelW);
                 ImGui::SetNextItemWidth(std::max(40.0f, Full - LabelW - ResetW - ImGui::GetStyle().ItemSpacing.x));
 
-                const bool bMoved = P.m_Max > P.m_Min ? ImGui::SliderFloat("##v", &V, P.m_Min, P.m_Max, "%.3f", ImGuiSliderFlags_AlwaysClamp)
-                                                      : ImGui::DragFloat("##v", &V, 0.01f, 0.0f, 0.0f, "%.3f");
+                // A parameter on steps shows no more decimals than its steps have: a count reads 6, never 6.37
+                const bool  bWhole = P.m_Step > 0 && P.m_Step == std::floor(P.m_Step) && P.m_Min == std::floor(P.m_Min);
+                const char* pForm  = bWhole ? "%.0f" : "%.3f";
+                const float Was    = V;
+                bool bMoved = P.m_Max > P.m_Min ? ImGui::SliderFloat("##v", &V, P.m_Min, P.m_Max, pForm, ImGuiSliderFlags_AlwaysClamp)
+                                                : ImGui::DragFloat("##v", &V, P.m_Step > 0 ? P.m_Step : 0.01f, 0.0f, 0.0f, pForm);
                 if (ImGui::IsItemActivated()) m_Before = Snapshot();
+                m_bHeld |= ImGui::IsItemActive();
+                if (bMoved && P.m_Step > 0)
+                {
+                    V = xparts::Snap(P, V);
+                    if (P.m_Max > P.m_Min) V = std::clamp(V, P.m_Min, P.m_Max);
+                    bMoved = V != Was;
+                }
                 if (bMoved)
                 {
                     Set(Desc, P, V);
@@ -164,54 +204,84 @@ namespace xgeom_static_editor
             return Result;
         }
 
-        // The model as the sliders stand, flat shaded over the preview (the compiled one behind it is dimmed). No bake, no LODs: it is
-        // there for the hand on the slider, the compile replaces it
+        // The model as the sliders stand, flat shaded over the preview (the compiled one behind it is dimmed), each material in its own
+        // Finish colour when the file gives one. No bake, no LODs: it is there for the hand on the slider, the compile replaces it.
+        // The nearer surface shows at every pixel (parts_raster), also where two parts pass through each other. The picture is
+        // worked out again only when the view or the model changed.
         void DrawLive(ImDrawList& DL, const xmath::fmat4& W2C, const xmath::fvec3& Eye, const xmath::fmat4& L2W, const ImVec2& Min, const ImVec2& Size) const noexcept
         {
-            if (!m_bLive || !m_Live.m_Errors.empty()) return;
-            constexpr float kNearW = 1.0e-3f;
-            struct tri { ImVec2 m_P[3]; float m_Depth; ImU32 m_Color; };
-            std::vector<tri> Tris;
-            Tris.reserve(m_Live.m_nTriangles);
-            static constexpr float Tint[6][3] = { {0.80f,0.66f,0.46f}, {0.55f,0.60f,0.68f}, {0.74f,0.74f,0.70f}, {0.62f,0.48f,0.36f}, {0.50f,0.62f,0.52f}, {0.70f,0.56f,0.60f} };
-            const xmath::fvec3 Light = xmath::fvec3(0.35f, 0.80f, 0.48f);
+            if (!m_bLive || !m_Live.m_Errors.empty() || Size.x < 2.0f || Size.y < 2.0f) return;
+            constexpr float kNearW  = 1.0e-3f;
+            constexpr float kPixels = 450000.0f;            // above this the picture is made of cells of 2, 3 ... pixels: the cost stays the same on a big screen
+            auto& Pic = m_Picture;
 
-            for (auto& S : m_Live.m_Solids)
+            float Key[34];
+            std::memcpy(Key, &W2C, sizeof(float) * 16); std::memcpy(Key + 16, &L2W, sizeof(float) * 16); Key[32] = Size.x; Key[33] = Size.y;
+            if (Pic.m_Serial != m_LiveSerial || std::memcmp(Key, Pic.m_Key, sizeof(Key)) != 0)
             {
-                const float* pTint = Tint[static_cast<std::size_t>(std::max(0, S.m_iMaterial)) % 6];
-                for (auto& T : S.m_Triangles)
+                std::memcpy(Pic.m_Key, Key, sizeof(Key)); Pic.m_Serial = m_LiveSerial;
+                Pic.m_Cell = std::max(1, static_cast<int>(std::ceil(std::sqrt(Size.x * Size.y / kPixels))));
+                Pic.m_W    = static_cast<int>(std::ceil(Size.x / static_cast<float>(Pic.m_Cell)));
+                Pic.m_H    = static_cast<int>(std::ceil(Size.y / static_cast<float>(Pic.m_Cell)));
+                Pic.m_Tris.clear(); Pic.m_Tris.reserve(m_Live.m_nTriangles);
+
+                static constexpr float Tint[6][3] = { {0.80f,0.66f,0.46f}, {0.55f,0.60f,0.68f}, {0.74f,0.74f,0.70f}, {0.62f,0.48f,0.36f}, {0.50f,0.62f,0.52f}, {0.70f,0.56f,0.60f} };
+                const xmath::fvec3 Light = xmath::fvec3(0.35f, 0.80f, 0.48f);
+                const float ToCell = 1.0f / static_cast<float>(Pic.m_Cell);
+                for (auto& S : m_Live.m_Solids)
                 {
-                    xmath::fvec3 W[3]; xmath::fvec4 C[3]; bool bBehind = false;
-                    for (int i = 0; i < 3; ++i)
+                    const std::size_t iMat = static_cast<std::size_t>(std::max(0, S.m_iMaterial));
+                    float Base[3] = { Tint[iMat % 6][0], Tint[iMat % 6][1], Tint[iMat % 6][2] };
+                    if (iMat < m_Source.m_Materials.size())
+                        for (auto& F : m_Source.m_Finishes) if (F.m_Material == m_Source.m_Materials[iMat].m_Name) { Base[0] = F.m_R; Base[1] = F.m_G; Base[2] = F.m_B; }
+                    for (auto& T : S.m_Triangles)
                     {
-                        const auto& P = S.m_Corners[T[i]].m_Pos;
-                        const xmath::fvec4 Pw = L2W * xmath::fvec4{ P[0], P[1], P[2], 1.0f };
-                        W[i] = xmath::fvec3(Pw.m_X, Pw.m_Y, Pw.m_Z);
-                        C[i] = W2C * xmath::fvec4{ Pw.m_X, Pw.m_Y, Pw.m_Z, 1.0f };
-                        bBehind |= C[i].m_W < kNearW;
+                        xmath::fvec3 W[3]; xmath::fvec4 C[3]; bool bBehind = false;
+                        for (int i = 0; i < 3; ++i)
+                        {
+                            const auto& P = S.m_Corners[T[i]].m_Pos;
+                            const xmath::fvec4 Pw = L2W * xmath::fvec4{ P[0], P[1], P[2], 1.0f };
+                            W[i] = xmath::fvec3(Pw.m_X, Pw.m_Y, Pw.m_Z);
+                            C[i] = W2C * xmath::fvec4{ Pw.m_X, Pw.m_Y, Pw.m_Z, 1.0f };
+                            bBehind |= C[i].m_W < kNearW;
+                        }
+                        if (bBehind) continue;
+                        const xmath::fvec3 A = W[1] - W[0], B = W[2] - W[0];
+                        xmath::fvec3 N(A.m_Y * B.m_Z - A.m_Z * B.m_Y, A.m_Z * B.m_X - A.m_X * B.m_Z, A.m_X * B.m_Y - A.m_Y * B.m_X);
+                        const float Len = std::sqrt(N.m_X * N.m_X + N.m_Y * N.m_Y + N.m_Z * N.m_Z);
+                        if (Len < 1.0e-12f) continue;
+                        const xmath::fvec3 ToEye = Eye - W[0];
+                        if (N.m_X * ToEye.m_X + N.m_Y * ToEye.m_Y + N.m_Z * ToEye.m_Z <= 0.0f) continue;       // faces away
+                        const float Lit = 0.42f + 0.58f * std::max(0.0f, (N.m_X * Light.m_X + N.m_Y * Light.m_Y + N.m_Z * Light.m_Z) / Len);
+                        parts_raster::tri Out;
+                        for (int i = 0; i < 3; ++i)
+                        {
+                            Out.m_X[i] = (C[i].m_X / C[i].m_W * 0.5f + 0.5f) * Size.x * ToCell;
+                            Out.m_Y[i] = (C[i].m_Y / C[i].m_W * 0.5f + 0.5f) * Size.y * ToCell;
+                            Out.m_W[i] = C[i].m_W;
+                        }
+                        auto Byte = [&](float v) { return std::clamp(static_cast<int>(v * Lit * 255.0f), 1, 255); };      // never 0: colour 0 is "nothing" to the raster
+                        Out.m_Color = IM_COL32(Byte(Base[0]), Byte(Base[1]), Byte(Base[2]), 255);
+                        Pic.m_Tris.push_back(Out);
                     }
-                    if (bBehind) continue;
-                    const xmath::fvec3 A = W[1] - W[0], B = W[2] - W[0];
-                    xmath::fvec3 N(A.m_Y * B.m_Z - A.m_Z * B.m_Y, A.m_Z * B.m_X - A.m_X * B.m_Z, A.m_X * B.m_Y - A.m_Y * B.m_X);
-                    const float Len = std::sqrt(N.m_X * N.m_X + N.m_Y * N.m_Y + N.m_Z * N.m_Z);
-                    if (Len < 1.0e-12f) continue;
-                    const xmath::fvec3 ToEye = Eye - W[0];
-                    if (N.m_X * ToEye.m_X + N.m_Y * ToEye.m_Y + N.m_Z * ToEye.m_Z <= 0.0f) continue;       // faces away
-                    const float Lit = 0.42f + 0.58f * std::max(0.0f, (N.m_X * Light.m_X + N.m_Y * Light.m_Y + N.m_Z * Light.m_Z) / Len);
-                    tri Out;
-                    for (int i = 0; i < 3; ++i) Out.m_P[i] = ImVec2(Min.x + (C[i].m_X / C[i].m_W * 0.5f + 0.5f) * Size.x, Min.y + (C[i].m_Y / C[i].m_W * 0.5f + 0.5f) * Size.y);
-                    Out.m_Depth = (C[0].m_W + C[1].m_W + C[2].m_W) / 3.0f;
-                    Out.m_Color = IM_COL32(static_cast<int>(pTint[0] * Lit * 255.0f), static_cast<int>(pTint[1] * Lit * 255.0f), static_cast<int>(pTint[2] * Lit * 255.0f), 255);
-                    Tris.push_back(Out);
                 }
+                parts_raster::Rasterize(Pic.m_Tris, Pic.m_W, Pic.m_H, Pic.m_Buffers, Pic.m_Runs);
             }
-            std::sort(Tris.begin(), Tris.end(), [](const tri& a, const tri& b) { return a.m_Depth > b.m_Depth; });      // far ones first
 
             DL.PushClipRect(Min, ImVec2(Min.x + Size.x, Min.y + Size.y), true);
             DL.AddRectFilled(Min, ImVec2(Min.x + Size.x, Min.y + Size.y), IM_COL32(115, 115, 115, 215));                   // the compiled model fades behind
-            const auto Flags = DL.Flags; DL.Flags &= ~ImDrawListFlags_AntiAliasedFill;                                     // no seams between the triangles
-            for (auto& T : Tris) DL.AddTriangleFilled(T.m_P[0], T.m_P[1], T.m_P[2], T.m_Color);
-            DL.Flags = Flags;
+            const float Cell = static_cast<float>(Pic.m_Cell);
+            constexpr std::size_t kChunk = 4096;                                                                            // rectangles per reservation: a draw list's indices are 16 bits
+            for (std::size_t i = 0; i < Pic.m_Runs.size(); i += kChunk)
+            {
+                const std::size_t n = std::min(kChunk, Pic.m_Runs.size() - i);
+                DL.PrimReserve(static_cast<int>(n * 6), static_cast<int>(n * 4));
+                for (std::size_t j = i; j < i + n; ++j)
+                {
+                    const auto& R = Pic.m_Runs[j];
+                    DL.PrimRect(ImVec2(Min.x + static_cast<float>(R.m_X0) * Cell, Min.y + static_cast<float>(R.m_Y) * Cell), ImVec2(Min.x + static_cast<float>(R.m_X1) * Cell, Min.y + static_cast<float>(R.m_Y + 1) * Cell), R.m_Color);
+                }
+            }
             DL.PopClipRect();
         }
     };

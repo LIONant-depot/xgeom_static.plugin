@@ -39,9 +39,12 @@ namespace xparts
     using vec3 = std::array<float, 3>;
     using text3 = std::array<std::string, 3>;
 
-    struct param    { std::string m_Name; float m_Value = 0, m_Min = 0, m_Max = 0; std::string m_Help; };
+    struct param    { std::string m_Name; float m_Value = 0, m_Min = 0, m_Max = 0; std::string m_Help; float m_Step = 0; };     // Step: 0 = any value, 1 = whole numbers from Min, 2 = every second one ...
     struct value    { std::string m_Name, m_Formula; };
     struct material { std::string m_Name; std::string m_Path; };
+    // A parameter's value on its steps: Min, Min + Step, Min + 2 Step ... (any value when Step is 0)
+    inline float Snap( const param& P, float v ) noexcept { return P.m_Step > 0 ? P.m_Min + std::round( ( v - P.m_Min ) / P.m_Step ) * P.m_Step : v; }
+
     struct finish   { std::string m_Material; float m_R = 1, m_G = 1, m_B = 1, m_Rough = 0.6f, m_Metal = 0; };     // how a material looks: its colour (as picked on a screen, 0 to 1), how rough, how much metal
     struct profile_point { std::string m_Name, m_R, m_Y; };
     struct path_point    { std::string m_Name; text3 m_Point; };
@@ -404,7 +407,8 @@ namespace xparts
         for( auto& P : S.m_Params )
         {
             float v = P.m_Value;
-            if( auto It = Sliders.find( P.m_Name ); It != Sliders.end() ) v = It->second;
+            if( auto It = Sliders.find( P.m_Name ); It != Sliders.end() ) v = Snap( P, It->second );
+            if( P.m_Step < 0 ) Bad( std::format( "parameter '{}': Step {} is below zero (0 = any value, 1 = whole steps from Min)", P.m_Name, P.m_Step ) );
             if( Reserved( P.m_Name ) ) Bad( std::format( "parameter '{}': that name cannot be used", P.m_Name ) );
             if( Values.count( P.m_Name ) ) Bad( std::format( "parameter '{}' is there twice", P.m_Name ) );
             if( P.m_Min > P.m_Max ) Bad( std::format( "parameter '{}': Min {} is above Max {}", P.m_Name, P.m_Min, P.m_Max ) );
@@ -825,8 +829,9 @@ namespace xparts
                 || (Err = File.Field( "Triangles", S.m_Triangles ))
                 ;
             }); Err ) return "the Parts record: " + Text( Err );
-        if( S.m_Version != 1 ) return std::format( "the Parts record: Version {} is not one this code reads (1)", S.m_Version );
+        if( S.m_Version != 1 && S.m_Version != 2 ) return std::format( "the Parts record: Version {} is not one this code reads (1 or 2)", S.m_Version );
 
+        bool bNoStep = false;       // version 2 added the Step column to Param; a version 1 file has none and every value is allowed
         if( auto Err = File.Record( "Param", [&]( std::size_t& C, xerr& ){ S.m_Params.resize( C ); }, [&]( std::size_t I, xerr& Err )
             {
                 auto& P = S.m_Params[I];
@@ -836,7 +841,9 @@ namespace xparts
                 || (Err = File.Field( "Max",   P.m_Max   ))
                 || (Err = File.Field( "Help",  P.m_Help  ))
                 ;
+                if( !Err && S.m_Version >= 2 ) { if( auto E = File.Field( "Step", P.m_Step ); E ) { E.clear(); bNoStep = true; } }      // version 2 added the column; a version 1 file has none and every value is allowed
             }); Err ) return "the Param record: " + Text( Err );
+        if( bNoStep ) return "the Param record: a version 2 file has a Step:f column after Max (0 = any value, 1 = whole steps from Min); this one has none";
 
         if( File.getRecordName() == "Value" )
         if( auto Err = File.Record( "Value", [&]( std::size_t& C, xerr& ){ S.m_Values.resize( C ); }, [&]( std::size_t I, xerr& Err )
