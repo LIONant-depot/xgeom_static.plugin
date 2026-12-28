@@ -23,6 +23,9 @@
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
+#include <cctype>
+#include <cstdlib>
 #include <vector>
 #include <array>
 #include <format>
@@ -41,7 +44,7 @@ namespace xparts
 
     struct param    { std::string m_Name; float m_Value = 0, m_Min = 0, m_Max = 0; std::string m_Help; float m_Step = 0; };     // Step: 0 = any value, 1 = whole numbers from Min, 2 = every second one ...
     struct value    { std::string m_Name, m_Formula; };
-    struct material { std::string m_Name; std::string m_Path; };
+    struct material { std::string m_Name; std::string m_Path; float m_Size = 1; };     // m_Size: how many metres one repeat of its texture covers (version 3)
     // A parameter's value on its steps: Min, Min + Step, Min + 2 Step ... (any value when Step is 0)
     inline float Snap( const param& P, float v ) noexcept { return P.m_Step > 0 ? P.m_Min + std::round( ( v - P.m_Min ) / P.m_Step ) * P.m_Step : v; }
 
@@ -82,7 +85,7 @@ namespace xparts
         bool Touches( const box& B ) const { for( int a = 0; a < 3; ++a ) if( m_Min[a] > B.m_Max[a] + touch_tolerance_v || B.m_Min[a] > m_Max[a] + touch_tolerance_v ) return false; return true; }
         bool Inside( const box& B )  const { for( int a = 0; a < 3; ++a ) if( m_Min[a] < B.m_Min[a] - touch_tolerance_v || m_Max[a] > B.m_Max[a] + touch_tolerance_v ) return false; return true; }
     };
-    struct corner { vec3 m_Pos, m_Normal; };
+    struct corner { vec3 m_Pos, m_Normal; bool m_isWrapped = false; float m_U = 0, m_V = 0; };     // m_isWrapped: on a round side; m_U, m_V are metres round it and along it, for the texture
 
     // One solid of the finished model: a part, or one of its copies
     struct solid
@@ -241,6 +244,7 @@ namespace xparts
             std::vector<std::array<vec3, 2>>            m_Stretches;        // a tube's stretches (two ends each), for touching
 
             std::int32_t Corner( const vec3& P, const vec3& N ) { m_Corners.push_back( { P, N } ); return std::int32_t( m_Corners.size() - 1 ); }
+            std::int32_t Wrapped( const vec3& P, const vec3& N, float U, float V ) { m_Corners.push_back( { P, N, true, U, V } ); return std::int32_t( m_Corners.size() - 1 ); }
             // Counter-clockwise seen from outside. A triangle without area (a point of a cone, the axis of a turned shape) is left out.
             void Triangle( std::int32_t a, std::int32_t b, std::int32_t c )
             {
@@ -293,6 +297,8 @@ namespace xparts
         {
             const bool Closed = SweepDeg >= 359.999f;
             const int  nCols  = Sides + 1;
+            const float rBoth = 0.5f * ( rx + rz );
+            float Along = 0;        // metres along the outline so far, for the texture
             for( std::size_t i = 0; i + 1 < Outline.size(); ++i )
             {
                 const float r0 = Outline[i][0], y0 = Outline[i][1], r1 = Outline[i + 1][0], y1 = Outline[i + 1][1];
@@ -300,15 +306,25 @@ namespace xparts
                 // The outline's normal in its own plane: to the right of its direction
                 const float rAvg = 0.5f * ( rx + rz );
                 float nr = ( y1 - y0 ), ny = -( r1 - r0 ) * rAvg; { const float l = std::sqrt( nr * nr + ny * ny ); nr /= l; ny /= l; }
+                const float Band = std::sqrt( ( r1 - r0 ) * ( r1 - r0 ) * rBoth * rBoth + ( y1 - y0 ) * ( y1 - y0 ) );
                 std::vector<std::int32_t> Lo( nCols ), Hi( nCols );
                 for( int k = 0; k < nCols; ++k )
                 {
                     const float t = ( SweepDeg * pi_v / 180.0f ) * float( Closed ? k % Sides : k ) / float( Sides );
                     const float c = std::cos(t), s = std::sin(t);
                     const vec3 N = Norm( { nr * c / std::max( rx, 1e-6f ) * rAvg, ny, nr * s / std::max( rz, 1e-6f ) * rAvg } );
-                    Lo[k] = M.Corner( { c * rx * r0, y0, s * rz * r0 }, N );
-                    Hi[k] = M.Corner( { c * rx * r1, y1, s * rz * r1 }, N );
+                    // A band that stands (a side) carries the texture round it: metres round at its own radius, measured from the
+                    // middle of the turn, and metres along the outline. A band that lies (a top, a bottom) is textured flat, as a box's.
+                    const vec3 PLo = { c * rx * r0, y0, s * rz * r0 }, PHi = { c * rx * r1, y1, s * rz * r1 };
+                    if( std::abs( ny ) < 0.7f )
+                    {
+                        const float Turn = ( SweepDeg * pi_v / 180.0f ) * ( float( k ) / float( Sides ) - 0.5f );
+                        Lo[k] = M.Wrapped( PLo, N, Turn * rBoth * r0, Along );
+                        Hi[k] = M.Wrapped( PHi, N, Turn * rBoth * r1, Along + Band );
+                    }
+                    else { Lo[k] = M.Corner( PLo, N ); Hi[k] = M.Corner( PHi, N ); }
                 }
+                Along += Band;
                 for( int k = 0; k < Sides; ++k ) M.Quad( Lo[k], Hi[k], Hi[k + 1], Lo[k + 1] );
             }
         }
@@ -346,6 +362,7 @@ namespace xparts
             // A ring at every point, carried along so it does not twist
             std::vector<std::vector<std::int32_t>> Rings;
             vec3 Side = {};
+            float Along = 0;        // metres along the tube so far, for the texture
             for( std::size_t i = 0; i < Points.size(); ++i )
             {
                 vec3 Dir;
@@ -354,6 +371,7 @@ namespace xparts
                 else                               Dir = Norm( Add( Norm( Sub( Points[i], Points[i - 1] ) ), Norm( Sub( Points[i + 1], Points[i] ) ) ) );
                 if( i == 0 ) Side = std::abs( Dir[1] ) < 0.9f ? Norm( Cross( { 0, 1, 0 }, Dir ) ) : Norm( Cross( { 1, 0, 0 }, Dir ) );
                 else         Side = Norm( Sub( Side, Mul( Dir, Dot( Side, Dir ) ) ) );
+                if( i > 0 ) Along += std::sqrt( Dot( Sub( Points[i], Points[i - 1] ), Sub( Points[i], Points[i - 1] ) ) );
                 const vec3 Up = Cross( Dir, Side );
                 // At a corner the ring is stretched so the tube keeps its width on both stretches
                 float Stretch = 1.0f;
@@ -363,7 +381,7 @@ namespace xparts
                 {
                     const float t = 2 * pi_v * float( k % Sides ) / float( Sides );
                     const vec3 N = Add( Mul( Side, std::cos(t) ), Mul( Up, std::sin(t) ) );
-                    Ring[k] = M.Corner( Add( Points[i], Mul( N, Radius * Stretch ) ), N );
+                    Ring[k] = M.Wrapped( Add( Points[i], Mul( N, Radius * Stretch ) ), N, 2 * pi_v * Radius * ( float( k ) / float( Sides ) - 0.5f ), Along );
                 }
                 Rings.push_back( Ring );
                 if( i > 0 ) M.m_Stretches.push_back( { Points[i - 1], Points[i] } );
@@ -699,7 +717,7 @@ namespace xparts
                     return V;
                 };
                 So.m_Corners.reserve( Mesh.m_Corners.size() );
-                for( auto& Co : Mesh.m_Corners ) So.m_Corners.push_back( { Place( Co.m_Pos, false ), Place( Co.m_Normal, true ) } );
+                for( auto& Co : Mesh.m_Corners ) So.m_Corners.push_back( { Place( Co.m_Pos, false ), Place( Co.m_Normal, true ), Co.m_isWrapped, Co.m_U, Co.m_V } );
                 for( auto& T : Mesh.m_Triangles ) So.m_Triangles.push_back( ( nFlips & 1 ) ? std::array<std::int32_t, 3>{ T[0], T[2], T[1] } : T );
                 So.m_EndA = Place( EndA, false ); So.m_EndB = Place( EndB, false );
                 So.m_Box = { So.m_Corners[0].m_Pos, So.m_Corners[0].m_Pos };
@@ -829,8 +847,9 @@ namespace xparts
                 || (Err = File.Field( "Triangles", S.m_Triangles ))
                 ;
             }); Err ) return "the Parts record: " + Text( Err );
-        if( S.m_Version != 1 && S.m_Version != 2 ) return std::format( "the Parts record: Version {} is not one this code reads (1 or 2)", S.m_Version );
+        if( S.m_Version < 1 || S.m_Version > 3 ) return std::format( "the Parts record: Version {} is not one this code reads (1, 2 or 3)", S.m_Version );
 
+        bool bNoSize = false;
         bool bNoStep = false;       // version 2 added the Step column to Param; a version 1 file has none and every value is allowed
         if( auto Err = File.Record( "Param", [&]( std::size_t& C, xerr& ){ S.m_Params.resize( C ); }, [&]( std::size_t I, xerr& Err )
             {
@@ -858,7 +877,11 @@ namespace xparts
                    (Err = File.Field( "Name", S.m_Materials[I].m_Name ))
                 || (Err = File.Field( "Path", S.m_Materials[I].m_Path ))
                 ;
+                // Version 3 added Size: the metres one repeat of the material's texture covers. Before it, always one metre.
+                if( !Err && S.m_Version >= 3 ) { if( auto E = File.Field( "Size", S.m_Materials[I].m_Size ); E ) { E.clear(); bNoSize = true; } }
             }); Err ) return "the Material record: " + Text( Err );
+        if( bNoSize ) return "the Material record: a version 3 file has a Size column (Size:f, the metres one repeat of the texture covers); this one has none";
+        for( auto& Ma : S.m_Materials ) if( !( Ma.m_Size > 0 ) || !std::isfinite( Ma.m_Size ) ) return std::format( "the Material record: '{}' has Size {}; it is the metres one repeat of its texture covers, more than 0", Ma.m_Name, Ma.m_Size );
 
         if( File.getRecordName() == "Finish" )
         if( auto Err = File.Record( "Finish", [&]( std::size_t& C, xerr& ){ S.m_Finishes.resize( C ); }, [&]( std::size_t I, xerr& Err )
@@ -935,6 +958,75 @@ namespace xparts
 }
 #endif
 
+//--------------------------------------------------------------------------------------------------
+// For an editor: where a part is written in the file, and which parameters reach it
+//--------------------------------------------------------------------------------------------------
+namespace xparts
+{
+    struct part_line { int m_Line = 0; std::string m_Text; };       // m_Line counts from 1; 0: not found
+
+    // The line of each part in the file's text, in the Part record's order (as source::m_Parts)
+    inline std::vector<part_line> PartLines( std::string_view Text )
+    {
+        std::vector<part_line> Out;
+        int  Line = 0, Left = -1;       // Left: data lines of the Part record still to come (-1: not in it yet, -2: its header line is next)
+        for( std::size_t i = 0; i < Text.size() && Left != 0; )
+        {
+            const auto e = std::min( Text.find( '\n', i ), Text.size() );
+            std::string_view L = Text.substr( i, e - i ); i = e + 1; ++Line;
+            while( !L.empty() && ( L.back() == '\r' || L.back() == ' ' || L.back() == '\t' ) ) L.remove_suffix( 1 );
+            std::string_view T = L; while( !T.empty() && ( T.front() == ' ' || T.front() == '\t' ) ) T.remove_prefix( 1 );
+            if( T.empty() || T.starts_with( "//" ) ) continue;
+            if( Left == -1 )
+            {
+                if( T.front() != '[' ) continue;
+                auto H = T.substr( 1 ); while( !H.empty() && H.front() == ' ' ) H.remove_prefix( 1 );
+                if( !H.starts_with( "Part" ) || H.size() < 5 || ( H[4] != ' ' && H[4] != ':' ) ) continue;
+                const auto c = H.find( ':' ); if( c == std::string_view::npos ) continue;
+                Left = -2; Out.resize( std::size_t( std::max( 0, std::atoi( std::string( H.substr( c + 1 ) ).c_str() ) ) ) );
+                if( Out.empty() ) break;
+            }
+            else if( Left == -2 ) { if( T.front() == '{' ) Left = int( Out.size() ); }
+            else { auto& P = Out[Out.size() - std::size_t( Left )]; P.m_Line = Line; P.m_Text = std::string( T ); --Left; }
+        }
+        return Out;
+    }
+
+    // The parameters a part's size, place, turn, arguments, copies and groups are worked out from, through the Value formulas too
+    inline std::set<std::string> ParamsOf( const source& S, std::size_t iPart )
+    {
+        std::set<std::string> Names, Seen, Out;
+        auto Take = [&]( const std::string& Formula )
+        {
+            for( std::size_t i = 0; i < Formula.size(); )
+            {
+                const auto c = static_cast<unsigned char>( Formula[i] );
+                if( !( std::isalpha( c ) || c == '_' ) ) { ++i; continue; }
+                std::size_t j = i; while( j < Formula.size() && ( std::isalnum( static_cast<unsigned char>( Formula[j] ) ) || Formula[j] == '_' ) ) ++j;
+                Names.insert( Formula.substr( i, j - i ) ); i = j;
+            }
+        };
+        if( iPart >= S.m_Parts.size() ) return Out;
+        const auto& P = S.m_Parts[iPart];
+        for( auto* p3 : { &P.m_Size, &P.m_Pos, &P.m_Rot } ) for( auto& F : *p3 ) Take( F );
+        for( auto& A : S.m_Args )    if( A.m_Part == P.m_Name ) Take( A.m_Value );
+        for( auto& R : S.m_Repeats ) if( R.m_Part == P.m_Name ) { Take( R.m_Count ); for( auto& F : R.m_Step ) Take( F ); Take( R.m_Turn ); }
+        for( auto& G : S.m_Groups )
+        {
+            bool In = false; for( auto& W : details::Words( G.m_Parts ) ) In |= W == P.m_Name;
+            if( In ) { Take( G.m_Count ); for( auto& F : G.m_Pos ) Take( F ); for( auto& F : G.m_Step ) Take( F ); Take( G.m_Turn ); }
+        }
+        // A name that is a Value brings the names of its own formula
+        for( bool More = true; More; )
+        {
+            More = false;
+            for( auto& V : S.m_Values ) if( Names.count( V.m_Name ) && Seen.insert( V.m_Name ).second ) { Take( V.m_Formula ); More = true; }
+        }
+        for( auto& Pa : S.m_Params ) if( Names.count( Pa.m_Name ) ) Out.insert( Pa.m_Name );
+        return Out;
+    }
+}
+
 #ifdef XRAW3D_H
 namespace xparts
 {
@@ -970,7 +1062,10 @@ namespace xparts
             // its size whatever the part's size. The side is the triangle's, not the corner's: on a round part two corners of one
             // triangle can face different sides, and a triangle mapped from two sides at once smears the texture. So a corner that
             // triangles of two sides share becomes two vertices.
-            std::vector<std::array<std::int32_t, 3>> Made( So.m_Corners.size(), std::array<std::int32_t, 3>{ -1, -1, -1 } );
+            // On a round side the texture goes round it instead (side 3): no smear and one seam, where the turn began.
+            // All of it divided by the material's Size, the metres one repeat covers.
+            const float PerMetre = 1.0f / S.m_Materials[std::size_t( So.m_iMaterial )].m_Size;
+            std::vector<std::array<std::int32_t, 4>> Made( So.m_Corners.size(), std::array<std::int32_t, 4>{ -1, -1, -1, -1 } );
             auto Vertex = [&]( int iCorner, int Side ) -> std::int32_t
             {
                 auto& Slot = Made[std::size_t( iCorner )][std::size_t( Side )];
@@ -982,7 +1077,8 @@ namespace xparts
                 Vx.m_nNormals        = 1;
                 Vx.m_BTN[0].m_Normal = xmath::fvec3( Co.m_Normal[0], Co.m_Normal[1], Co.m_Normal[2] );
                 Vx.m_nUVs            = 1;
-                Vx.m_UV[0]           = Side == 1 ? xmath::fvec2( Co.m_Pos[0], Co.m_Pos[2] ) : Side == 0 ? xmath::fvec2( Co.m_Pos[2], Co.m_Pos[1] ) : xmath::fvec2( Co.m_Pos[0], Co.m_Pos[1] );
+                Vx.m_UV[0]           = Side == 3 ? xmath::fvec2( Co.m_U, Co.m_V ) : Side == 1 ? xmath::fvec2( Co.m_Pos[0], Co.m_Pos[2] ) : Side == 0 ? xmath::fvec2( Co.m_Pos[2], Co.m_Pos[1] ) : xmath::fvec2( Co.m_Pos[0], Co.m_Pos[1] );
+                Vx.m_UV[0]           = xmath::fvec2( Vx.m_UV[0].m_X * PerMetre, Vx.m_UV[0].m_Y * PerMetre );
                 Slot = std::int32_t( G.m_Vertex.size() );
                 G.m_Vertex.push_back( Vx );
                 return Slot;
@@ -995,7 +1091,8 @@ namespace xparts
                 const auto& A = So.m_Corners[T[0]].m_Pos;
                 const auto  N = details::Norm( details::Cross( details::Sub( So.m_Corners[T[1]].m_Pos, A ), details::Sub( So.m_Corners[T[2]].m_Pos, A ) ) );
                 const float ax = std::abs( N[0] ), ay = std::abs( N[1] ), az = std::abs( N[2] );
-                const int   Side = ( ay >= ax && ay >= az ) ? 1 : ( ax >= az ? 0 : 2 );
+                const bool  Round = So.m_Corners[T[0]].m_isWrapped && So.m_Corners[T[1]].m_isWrapped && So.m_Corners[T[2]].m_isWrapped;
+                const int   Side = Round ? 3 : ( ay >= ax && ay >= az ) ? 1 : ( ax >= az ? 0 : 2 );
                 for( int k = 0; k < 3; ++k ) F.m_iVertex[k] = Vertex( int( T[k] ), Side );
                 F.m_Plane.m_Normal = xmath::fvec3( N[0], N[1], N[2] );
                 F.m_Plane.m_D      = -details::Dot( N, A );

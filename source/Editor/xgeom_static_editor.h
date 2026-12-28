@@ -183,6 +183,28 @@ namespace xgeom_static_editor
         xcmdline::parser::handle m_hName, m_hValue;
     };
 
+    // PickPart: what a click on the picture of a model made from a parts file does, typed. -U and -V say where, as parts of the
+    // picture (0 0 its top left corner, 1 1 its bottom right). Answers the part's name, its line number and the line.
+    struct parts_pick_cmd : xundo::query_command_base
+    {
+        std::function<std::string(float, float)> m_Pick;
+        parts_pick_cmd(xundo::system& System, std::function<std::string(float, float)> Pick) noexcept : query_command_base(System, "PickPart", nullptr), m_Pick(std::move(Pick)) { RegisterArguments(); }
+        const char* getCommandHelp() const noexcept override { return "Picks the part of a parts file's model that shows at a point of the picture, as a click does. Usage: PickPart -U 0.5 -V 0.5 (parts of the picture's width and height)"; }
+        void RegisterArguments() noexcept override
+        {
+            m_hU = m_Parser.addOption("U", "Across the picture, 0 (left) to 1 (right)", true, 1);
+            m_hV = m_Parser.addOption("V", "Down the picture, 0 (top) to 1 (bottom)",   true, 1);
+        }
+        std::string Query() noexcept override
+        {
+            std::string TU, TV; float U = 0, V = 0;
+            if (!xeditor::cmd_util::GetArg(m_Parser, m_hU, TU) || !xeditor::cmd_util::GetArg(m_Parser, m_hV, TV)
+                || std::from_chars(TU.data(), TU.data() + TU.size(), U).ec != std::errc{} || std::from_chars(TV.data(), TV.data() + TV.size(), V).ec != std::errc{}) return "PickPart: -U and -V take numbers";
+            return m_Pick(U, V);
+        }
+        xcmdline::parser::handle m_hU, m_hV;
+    };
+
     // The Static Geom editor's own actions (Preview/...): keys that act on its 3D preview.
     struct session;
     struct geom_static_actions
@@ -285,6 +307,18 @@ namespace xgeom_static_editor
         // out, drawn flat over the preview); letting go makes the edit one undo step and starts the compile that replaces the picture.
         parts_panel     m_Parts;
         parts_param_cmd m_SetPartsParam{ m_Undo, m_Document };
+        ImVec2          m_PartsPicture = {};        // the size of the preview's picture when it was last drawn, for PickPart
+        parts_pick_cmd  m_PickPart{ m_Undo, [this](float U, float V) { return PickPartAt(U, V); } };
+        xmath::fmat4 PartsL2W() const noexcept { return xeditor::transform_gizmo::Matrix(xeditor::transform_gizmo::PreOf(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_PreTranslation)); }
+        std::string PickPartAt(float U, float V) noexcept
+        {
+            if (!m_Document.m_pDescriptor) return "PickPart: nothing loaded";
+            auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
+            if (!parts_panel::IsParts(Desc.m_ImportAsset)) return "PickPart: this model is not made from a parts file";
+            if (m_PartsPicture.x < 2.0f || m_PartsPicture.y < 2.0f) return "PickPart: the picture has not been drawn yet";
+            const auto Name = m_Parts.Pick(Desc, m_Preview.m_Settings.m_View.getW2C(), m_Preview.m_Settings.m_View.getPosition(), PartsL2W(), m_PartsPicture, ImVec2(U * m_PartsPicture.x, V * m_PartsPicture.y));
+            return Name.empty() ? std::string("nothing") : m_Parts.PickedText();
+        }
         void DrawPartsParameters() noexcept
         {
             if (!m_Document.m_pDescriptor) return;
@@ -452,6 +486,16 @@ namespace xgeom_static_editor
             if (m_Parts.m_bLive && m_Document.m_pDescriptor)       // a slider is moving, or its compile is on the way: the model as the sliders stand
                 m_Parts.DrawLive(*ImGui::GetWindowDrawList(), m_Preview.m_Settings.m_View.getW2C(), m_Preview.m_Settings.m_View.getPosition()
                                , xeditor::transform_gizmo::Matrix(xeditor::transform_gizmo::PreOf(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_PreTranslation)), Min, Avail);
+            if (m_Document.m_pDescriptor && parts_panel::IsParts(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_ImportAsset))
+            {   // a click on a part (not a drag, which turns the view) picks it: its line shows in the panel and it lights up here
+                auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
+                m_PartsPicture = Avail;
+                const ImVec2 Mouse = ImGui::GetMousePos();
+                if (ImGui::IsWindowHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && ImGui::GetIO().MouseDragMaxDistanceSqr[0] < 16.0f
+                    && Mouse.x >= Min.x && Mouse.y >= Min.y && Mouse.x < Min.x + Avail.x && Mouse.y < Min.y + Avail.y)
+                    m_Parts.Pick(Desc, m_Preview.m_Settings.m_View.getW2C(), m_Preview.m_Settings.m_View.getPosition(), PartsL2W(), Avail, ImVec2(Mouse.x - Min.x, Mouse.y - Min.y));
+                m_Parts.DrawPicked(*ImGui::GetWindowDrawList(), Desc, m_Preview.m_Settings.m_View.getW2C(), m_Preview.m_Settings.m_View.getPosition(), PartsL2W(), Min, Avail);
+            }
             {   // the human scale reference: 1.8 m beside the mesh as drawn (the Scale being edited)
                 xmath::fvec3 BoxMin = pGeom->m_BBox.m_Min, BoxMax = pGeom->m_BBox.m_Max;
                 xeditor::scale_reference::TransformBox(m_Preview.m_PendingL2W, BoxMin, BoxMax);

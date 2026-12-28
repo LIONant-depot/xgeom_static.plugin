@@ -6,6 +6,9 @@
 // A value that differs from the file's is the only thing the descriptor keeps (descriptor::m_PartsParams). While a slider moves the
 // model is worked out again by the parts library itself and drawn flat over the preview; when it is let go the real compile runs.
 // A parameter with a Step in the file (1 for a count) moves on its steps only.
+#include <fstream>
+#include <set>
+#include <iterator>
 #include "dependencies/xtextfile/source/xtextfile.h"
 #include "plugins/xgeom_static.plugin/source/Compiler/xparts.h"
 #include "plugins/xgeom_static.plugin/source/xgeom_static_descriptor.h"
@@ -39,6 +42,12 @@ namespace xgeom_static_editor
         int                             m_LiveSerial = 0;       // counts the times m_Live was worked out
         bool                            m_bMaterialsDue = false;    // the file was read: its materials are put on the slots once (ApplyMaterials)
         std::vector<std::string>        m_MaterialNotes;        // what could not be done about a material the file names, in words
+        std::vector<xparts::part_line>  m_PartLines;            // where each part is written in the file
+        std::string                     m_Picked;               // the part that was clicked in the picture (empty: none)
+        std::set<std::string>           m_PickedParams;         // the parameters that reach it: their rows light up
+        xparts::model                   m_Whole;                // the model as the sliders stand, for the click (m_Live is only there while a compile is due)
+        std::string                     m_WholeSig;
+        bool                            m_bWhole = false;
 
         // The quick picture, kept until the view or the model changes
         struct picture
@@ -68,6 +77,36 @@ namespace xgeom_static_editor
             m_Source = {};
             m_Why    = Ec ? std::string("the file is not there") : xparts::Load(m_Source, FullPath);
             if (!m_Why.empty()) m_Source = {};
+            m_PartLines.clear(); m_bWhole = false;
+            if (m_Why.empty())
+            {
+                std::ifstream In(std::filesystem::path(FullPath), std::ios::binary);
+                const std::string Text((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
+                m_PartLines = xparts::PartLines(Text);
+            }
+            SetPicked(m_Picked);        // the same part stays picked when the file is saved, if it is still there
+        }
+
+        // -> the place of the part in the file's Part record, or -1
+        int PartIndex(const std::string& Name) const noexcept
+        {
+            for (std::size_t i = 0; i < m_Source.m_Parts.size(); ++i) if (m_Source.m_Parts[i].m_Name == Name) return static_cast<int>(i);
+            return -1;
+        }
+        void SetPicked(const std::string& Name) noexcept
+        {
+            const int i = PartIndex(Name);
+            m_Picked       = i < 0 ? std::string{} : Name;
+            m_PickedParams = i < 0 ? std::set<std::string>{} : xparts::ParamsOf(m_Source, static_cast<std::size_t>(i));
+        }
+        // "leg: line 27 of stool.xparts", then the line itself (empty when nothing is picked)
+        std::string PickedText() const noexcept
+        {
+            const int i = PartIndex(m_Picked);
+            if (i < 0) return {};
+            const auto File = std::filesystem::path(m_Path).filename().string();
+            if (static_cast<std::size_t>(i) >= m_PartLines.size() || m_PartLines[i].m_Line == 0) return std::format("{}: in {}", m_Picked, File);
+            return std::format("{}: line {} of {}\n{}", m_Picked, m_PartLines[i].m_Line, File, m_PartLines[i].m_Text);
         }
 
         static float ValueOf(const xgeom_static::descriptor& Desc, const xparts::param& P) noexcept
@@ -215,8 +254,9 @@ namespace xgeom_static_editor
                 float      V        = ValueOf(Desc, P);
 
                 ImGui::AlignTextToFramePadding();
-                if (bChanged) ImGui::TextUnformatted(P.m_Name.c_str());
-                else          ImGui::TextDisabled("%s", P.m_Name.c_str());
+                if (m_PickedParams.count(P.m_Name)) ImGui::TextColored(ImVec4(1.0f, 0.82f, 0.25f, 1.0f), "%s", P.m_Name.c_str());     // it reaches the part that was clicked
+                else if (bChanged) ImGui::TextUnformatted(P.m_Name.c_str());
+                else               ImGui::TextDisabled("%s", P.m_Name.c_str());
                 if (!P.m_Help.empty() && ImGui::IsItemHovered()) ImGui::SetTooltip("%s\nthe file's own value: %g, from %g to %g", P.m_Help.c_str(), P.m_Value, P.m_Min, P.m_Max);
                 ImGui::SameLine(LabelW);
                 ImGui::SetNextItemWidth(std::max(40.0f, Full - LabelW - ResetW - ImGui::GetStyle().ItemSpacing.x));
@@ -266,8 +306,76 @@ namespace xgeom_static_editor
                     ImGui::TextDisabled("%.2f x %.2f x %.2f m    %zu triangles", m_Live.m_Box.m_Max[0] - m_Live.m_Box.m_Min[0], m_Live.m_Box.m_Max[1] - m_Live.m_Box.m_Min[1]
                                         , m_Live.m_Box.m_Max[2] - m_Live.m_Box.m_Min[2], m_Live.m_nTriangles);
             }
+            // The part that was clicked: where it is written, and its line
+            if (const auto Text = PickedText(); !Text.empty())
+            {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.82f, 0.25f, 1.0f));
+                ImGui::TextWrapped("%s", Text.c_str());
+                ImGui::PopStyleColor();
+                if (ImGui::SmallButton("Copy the line")) ImGui::SetClipboardText(Text.substr(Text.find('\n') == std::string::npos ? 0 : Text.find('\n') + 1).c_str());
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Clear")) SetPicked({});
+            }
+            else if (m_Why.empty()) ImGui::TextDisabled("Click a part in the picture to see its line in the file.");
             ImGui::Separator();
             return Result;
+        }
+
+        // The model as the sliders stand, kept for the click and for the picked part's outline
+        const xparts::model& Whole(const xgeom_static::descriptor& Desc) noexcept
+        {
+            if (const auto Now = Sig(Desc); !m_bWhole || Now != m_WholeSig)
+            {
+                std::map<std::string, float> Sliders;
+                for (auto& P : m_Source.m_Params) if (IsChanged(Desc, P)) Sliders[P.m_Name] = ValueOf(Desc, P);
+                m_Whole = xparts::Evaluate(m_Source, Sliders); m_WholeSig = Now; m_bWhole = true;
+            }
+            return m_Whole;
+        }
+        // One triangle of a solid on the picture (pixels from the picture's corner). -> false: behind the eye, without area, or facing away
+        static bool OnPicture(const xparts::solid& S, const std::array<std::int32_t, 3>& T, const xmath::fmat4& W2C, const xmath::fvec3& Eye, const xmath::fmat4& L2W, const ImVec2& Size, parts_raster::tri& Out) noexcept
+        {
+            xmath::fvec3 W[3];
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto& P = S.m_Corners[T[i]].m_Pos;
+                const xmath::fvec4 Pw = L2W * xmath::fvec4{ P[0], P[1], P[2], 1.0f };
+                const xmath::fvec4 C  = W2C * xmath::fvec4{ Pw.m_X, Pw.m_Y, Pw.m_Z, 1.0f };
+                if (C.m_W < 1.0e-3f) return false;
+                W[i] = xmath::fvec3(Pw.m_X, Pw.m_Y, Pw.m_Z);
+                Out.m_X[i] = (C.m_X / C.m_W * 0.5f + 0.5f) * Size.x; Out.m_Y[i] = (C.m_Y / C.m_W * 0.5f + 0.5f) * Size.y; Out.m_W[i] = C.m_W;
+            }
+            const xmath::fvec3 A = W[1] - W[0], B = W[2] - W[0], ToEye = Eye - W[0];
+            const xmath::fvec3 N(A.m_Y * B.m_Z - A.m_Z * B.m_Y, A.m_Z * B.m_X - A.m_X * B.m_Z, A.m_X * B.m_Y - A.m_Y * B.m_X);
+            return N.m_X * N.m_X + N.m_Y * N.m_Y + N.m_Z * N.m_Z > 1.0e-24f && N.m_X * ToEye.m_X + N.m_Y * ToEye.m_Y + N.m_Z * ToEye.m_Z > 0.0f;
+        }
+        // A click at At (pixels from the picture's corner): the part that shows there becomes the picked one; a click on nothing clears it.
+        // -> the part's name (empty: nothing there)
+        std::string Pick(const xgeom_static::descriptor& Desc, const xmath::fmat4& W2C, const xmath::fvec3& Eye, const xmath::fmat4& L2W, const ImVec2& Size, const ImVec2& At) noexcept
+        {
+            if (!m_Why.empty()) return {};
+            const auto& M = Whole(Desc);
+            std::vector<parts_raster::tri> Tris; std::vector<std::int32_t> Part;
+            for (auto& S : M.m_Solids) for (auto& T : S.m_Triangles)
+                if (parts_raster::tri Out{}; OnPicture(S, T, W2C, Eye, L2W, Size, Out)) { Tris.push_back(Out); Part.push_back(S.m_iPart); }
+            const int i = parts_raster::Pick(Tris, At.x, At.y);
+            SetPicked(i < 0 || static_cast<std::size_t>(Part[i]) >= m_Source.m_Parts.size() ? std::string{} : m_Source.m_Parts[Part[i]].m_Name);
+            return m_Picked;
+        }
+        // The picked part, lit up over the picture (every copy of it)
+        void DrawPicked(ImDrawList& DL, const xgeom_static::descriptor& Desc, const xmath::fmat4& W2C, const xmath::fvec3& Eye, const xmath::fmat4& L2W, const ImVec2& Min, const ImVec2& Size) noexcept
+        {
+            const int iPart = PartIndex(m_Picked);
+            if (iPart < 0 || !m_Why.empty()) return;
+            DL.PushClipRect(Min, ImVec2(Min.x + Size.x, Min.y + Size.y), true);
+            for (auto& S : Whole(Desc).m_Solids)
+            {
+                if (S.m_iPart != iPart) continue;
+                for (auto& T : S.m_Triangles)
+                    if (parts_raster::tri Out{}; OnPicture(S, T, W2C, Eye, L2W, Size, Out))
+                        DL.AddTriangleFilled(ImVec2(Min.x + Out.m_X[0], Min.y + Out.m_Y[0]), ImVec2(Min.x + Out.m_X[1], Min.y + Out.m_Y[1]), ImVec2(Min.x + Out.m_X[2], Min.y + Out.m_Y[2]), IM_COL32(255, 205, 60, 90));
+            }
+            DL.PopClipRect();
         }
 
         // The model as the sliders stand, flat shaded over the preview (the compiled one behind it is dimmed), each material in its own

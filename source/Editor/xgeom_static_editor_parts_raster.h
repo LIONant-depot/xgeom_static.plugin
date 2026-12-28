@@ -86,5 +86,26 @@ namespace xgeom_static_editor::parts_raster
             }
         }
     }
+    // -> the triangle that shows at the point (x, y) of the picture, by the same rule as Rasterize (the nearer one, by 1/W at the
+    // point), or -1 when none covers it. A click on a part asks this.
+    inline int Pick(std::span<const tri> Tris, float x, float y) noexcept
+    {
+        int   iBest = -1;
+        float Near  = 0.0f;
+        for (std::size_t i = 0; i < Tris.size(); ++i)
+        {
+            const auto& T = Tris[i];
+            if (T.m_W[0] <= 0.0f || T.m_W[1] <= 0.0f || T.m_W[2] <= 0.0f) continue;
+            const float Area = (T.m_X[1] - T.m_X[0]) * (T.m_Y[2] - T.m_Y[0]) - (T.m_X[2] - T.m_X[0]) * (T.m_Y[1] - T.m_Y[0]);
+            if (std::abs(Area) < 1.0e-6f) continue;
+            const float w0 = ((T.m_X[1] - x) * (T.m_Y[2] - y) - (T.m_X[2] - x) * (T.m_Y[1] - y)) / Area;
+            const float w1 = ((T.m_X[2] - x) * (T.m_Y[0] - y) - (T.m_X[0] - x) * (T.m_Y[2] - y)) / Area;
+            const float w2 = 1.0f - w0 - w1;
+            if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) continue;
+            const float n = w0 / T.m_W[0] + w1 / T.m_W[1] + w2 / T.m_W[2];
+            if (n > Near) { Near = n; iBest = static_cast<int>(i); }
+        }
+        return iBest;
+    }
 }
 #endif
