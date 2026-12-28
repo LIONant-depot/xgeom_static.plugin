@@ -12,6 +12,7 @@
 
 #include "dependencies/xraw3d/source/xraw3d.h"
 #include "dependencies/xraw3d/source/details/xraw3d_assimp_import_v3.h"
+#include "xparts.h"                 // a model written as a list of parts (.xparts)
 
 #include "dependencies/meshoptimizer/src/meshoptimizer.h"
 #include "dependencies/xbitmap/source/xcolor.h"
@@ -113,6 +114,30 @@ namespace xgeom_static_compiler
 
         xerr LoadRaw( const std::wstring_view Path )
         {
+            // A model written as a list of parts: no importer. The file is checked first, and every thing to correct goes to the log.
+            if ( std::filesystem::path(Path).extension() == L".xparts" )
+            {
+                xparts::source Source;
+                if ( auto Why = xparts::Load(Source, Path); not Why.empty() )
+                {
+                    LogMessage(xresource_pipeline::msg_type::ERROR, std::format("Could not read the parts file {}: {}", xstrtool::To(std::wstring(Path)), Why));
+                    return xerr::create_f<state, "Failed to read the parts file">();
+                }
+                const auto Model = xparts::Evaluate(Source);
+                if ( not Model.m_Errors.empty() )
+                {
+                    for ( auto& E : Model.m_Errors ) LogMessage(xresource_pipeline::msg_type::ERROR, std::format("{}: {}", Source.m_Name, E));
+                    return xerr::create_f<state, "The parts file has things to correct">();
+                }
+                xparts::Build(Source, Model, m_RawGeom);
+
+                m_RootNode        = {};
+                m_RootNode.m_Name = Source.m_Name;
+                for ( std::uint32_t i = 0; i < m_RawGeom.m_Mesh.size(); ++i ) m_RootNode.m_MeshList.push_back(i);
+                m_Units           = { 1.0f, true, "a parts file is in meters" };
+                return {};
+            }
+
             xraw3d::assimp_v3::importer::settings Settings;
             xraw3d::assimp_v3::importer Importer;
 
@@ -829,7 +854,7 @@ void ConvertToCompilerMesh(void)
                 }
 
                 // Create cluster
-                geom::cluster_data  cd;
+                geom::cluster_data  cd{};
                 cd.m_PosScaleAndWPADDING.m_X        = pos_scale.m_X;
                 cd.m_PosScaleAndWPADDING.m_Y        = pos_scale.m_Y;
                 cd.m_PosScaleAndWPADDING.m_Z        = pos_scale.m_Z;
@@ -842,7 +867,7 @@ void ConvertToCompilerMesh(void)
                 cd.m_UVScaleTranslation.m_W         = uv_min.m_Y;
                 AllClusterData.push_back(cd);
 
-                geom::cluster       cl;
+                geom::cluster       cl{};
                 cl.m_BBox                           = bb_pos.to_fbbox();
                 cl.m_iIndex                         = cluster_index_start;
                 cl.m_nIndices                       = static_cast<uint32_t>(c.tri_ids.size() * 3);
@@ -1020,7 +1045,7 @@ void ConvertToCompilerMesh(void)
                     }
                 }
 
-                geom::mesh out_m;
+                geom::mesh out_m{};                     // zeroed: the bytes after the name and between the fields go into the file
                 xstrtool::Copy(out_m.m_Name, input_mesh.m_Name);
                 out_m.m_Name[31]        = '\0';
                 out_m.m_WorldPixelSize  = (num_edges > 0) ? total_edge_len / num_edges : 0.0f;
@@ -1054,7 +1079,7 @@ void ConvertToCompilerMesh(void)
                 const auto&       input_mesh = *EmitMesh[m];
                 const std::size_t lod_level  = L;
                 {
-                    geom::lod out_l;
+                    geom::lod out_l{};
                     // its error (object space): the largest of its submeshes' (a LOD group's: GenenateLODs; one with fewer repeats its coarsest)
                     out_l.m_Error       = 0.0f;
                     if (lod_level > 0) for (const auto& S : input_mesh.m_SubMesh) if (!S.m_LODs.empty()) out_l.m_Error = std::max(out_l.m_Error, S.m_LODs[std::min(lod_level - 1, S.m_LODs.size() - 1)].m_Error);
@@ -1065,7 +1090,7 @@ void ConvertToCompilerMesh(void)
                     current_submesh_idx += out_l.m_nSubmesh;
                     for (const auto& input_sm : input_mesh.m_SubMesh)
                     {
-                        geom::submesh out_sm;
+                        geom::submesh out_sm{};
                         out_sm.m_iMaterial  = static_cast<uint16_t>(input_sm.m_iMaterial);
                         out_sm.m_iCluster   = current_cluster_idx;
 
@@ -1180,7 +1205,7 @@ void ConvertToCompilerMesh(void)
             result.m_UV1Offset              = current_offset; current_offset = align(current_offset + UV1Size,          vulkan_align);
             result.m_OptionalStreams        = std::uint8_t((bHasColor ? geom::stream_color0_v : 0) | (bHasUV1 ? geom::stream_uv1_v : 0));
             result.m_DataSize               = current_offset;
-            result.m_pData                  = new char[result.m_DataSize];
+            result.m_pData                  = new char[result.m_DataSize]{};      // zeroed: the gaps between the streams go into the file
 
             // Copy data into m_pData
             std::memcpy(result.m_pData + result.m_VertexOffset,         OutAllStaticVerts.data(), VertexSize);

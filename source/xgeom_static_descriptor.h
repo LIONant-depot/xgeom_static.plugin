@@ -12,7 +12,7 @@ namespace xgeom_static
     // While this should be just a type... it also happens to be an instance... the instance of the static_geom_plugin
     // So while generating the type guid we must treat it as an instance.
     inline static constexpr auto    resource_type_guid_v = xresource::type_guid(xresource::guid_generator::Instance64FromString("GeomStatic"));
-    static constexpr wchar_t        mesh_filter_v[] = L"Mesh\0 *.fbx; *.obj; *.blend; *.gltf; *.glb\0Any Thing\0 *.*\0";
+    static constexpr wchar_t        mesh_filter_v[] = L"Mesh\0 *.fbx; *.obj; *.blend; *.gltf; *.glb; *.xparts\0Any Thing\0 *.*\0";
 
     static constexpr auto gi_mode_v = std::array
     { xproperty::settings::enum_item("OFF",                 gi_mode::OFF,                "No GI: no surfels are baked, the mesh is lit by the probes and the sky only.")

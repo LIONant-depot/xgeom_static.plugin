@@ -1,0 +1,963 @@
+#ifndef XPARTS_H
+#define XPARTS_H
+#pragma once
+// xparts: a model written as a list of parts. The format is described for writers in xparts_format.md.
+//
+// The file is an xtextfile text file with these records, in this order. Profile, Path, Arg and Repeat may be left out
+// when the model has none (a record written with a count of 0 has its header line only, no column line):
+//
+//   [ Parts : 1 ]     Name:s Version:d Size:sss Triangles:d       the whole: its promised size (formulas, metres, +-5 mm; "0" = not checked) and its triangle budget (0 = none)
+//   [ Param : n ]     Name:s Value:f Min:f Max:f Help:s           the numbers a person may change: the editor's sliders
+//   [ Material : n ]  Name:s Path:s
+//   [ Profile : n ]   Name:s R:s Y:s                              the outline of a turned shape, point after point, both 0..1
+//   [ Path : n ]      Name:s Point:sss                            the centre line of a tube, point after point, metres from the part's Pos
+//   [ Part : n ]      Name:s Shape:s Size:sss Pos:sss Rot:sss Mirror:s On:s Material:s
+//   [ Arg : n ]       Part:s Name:s Value:s                       what only some shapes have: sides, top, profile, sweep, path, bend, if
+//   [ Repeat : n ]    Part:s Count:s Step:sss Turn:s              copies in a row (Step) and / or round the Y axis (Turn degrees each)
+//
+// Use:   xparts::source S;  if( auto E = xparts::Load(S, Path); !E.empty() ) ...
+//        xparts::model  M = xparts::Evaluate(S);        // or Evaluate(S, {{"width", 2.0f}}) for a slider
+//        if( M.m_Errors.empty() ) xparts::Build(S, M, Geom);
+
+#include <cmath>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+#include <array>
+#include <format>
+#include <algorithm>
+#include <cstring>
+#include <cstdint>
+
+namespace xparts
+{
+    inline constexpr float touch_tolerance_v = 0.001f;      // 1 mm: closer than this is touching
+    inline constexpr float size_tolerance_v  = 0.005f;      // 5 mm: the whole may differ this much from the promised size
+    inline constexpr float pi_v              = 3.14159265358979f;
+
+    using vec3 = std::array<float, 3>;
+    using text3 = std::array<std::string, 3>;
+
+    struct param    { std::string m_Name; float m_Value = 0, m_Min = 0, m_Max = 0; std::string m_Help; };
+    struct value    { std::string m_Name, m_Formula; };
+    struct material { std::string m_Name; std::string m_Path; };
+    struct profile_point { std::string m_Name, m_R, m_Y; };
+    struct path_point    { std::string m_Name; text3 m_Point; };
+    struct part
+    {
+        std::string     m_Name, m_Shape;
+        text3           m_Size, m_Pos, m_Rot;
+        std::string     m_Mirror, m_On, m_Material;
+    };
+    struct arg    { std::string m_Part, m_Name, m_Value; };
+    struct repeat { std::string m_Part, m_Count; text3 m_Step; std::string m_Turn; };
+    struct group  { std::string m_Name, m_Parts; text3 m_Pos; std::string m_Count; text3 m_Step; std::string m_Turn; };
+    struct source
+    {
+        std::string                 m_Name;
+        std::int32_t                m_Version   = 1;
+        text3                       m_Size      = { "0", "0", "0" };
+        std::int32_t                m_Triangles = 0;
+        std::vector<param>          m_Params;
+        std::vector<value>          m_Values;
+        std::vector<material>       m_Materials;
+        std::vector<profile_point>  m_Profiles;
+        std::vector<path_point>     m_Paths;
+        std::vector<part>           m_Parts;
+        std::vector<arg>            m_Args;
+        std::vector<repeat>         m_Repeats;
+        std::vector<group>          m_Groups;
+    };
+
+    struct box
+    {
+        vec3 m_Min = {}, m_Max = {};
+        void Add( const vec3& P ) { for( int a = 0; a < 3; ++a ) { m_Min[a] = std::min( m_Min[a], P[a] ); m_Max[a] = std::max( m_Max[a], P[a] ); } }
+        bool Touches( const box& B ) const { for( int a = 0; a < 3; ++a ) if( m_Min[a] > B.m_Max[a] + touch_tolerance_v || B.m_Min[a] > m_Max[a] + touch_tolerance_v ) return false; return true; }
+        bool Inside( const box& B )  const { for( int a = 0; a < 3; ++a ) if( m_Min[a] < B.m_Min[a] - touch_tolerance_v || m_Max[a] > B.m_Max[a] + touch_tolerance_v ) return false; return true; }
+    };
+    struct corner { vec3 m_Pos, m_Normal; };
+
+    // One solid of the finished model: a part, or one of its copies
+    struct solid
+    {
+        std::string                 m_Name;
+        std::int32_t                m_iPart     = 0;
+        std::int32_t                m_iMaterial = 0;
+        bool                        m_isPlainBox = false;       // a box that is not turned: other parts can be hidden inside it
+        std::vector<corner>         m_Corners;
+        std::vector<std::array<std::int32_t, 3>> m_Triangles;
+        box                         m_Box;                      // all of it
+        std::vector<box>            m_Pieces;                   // what it touches with: a tube has one a stretch, everything else one
+        vec3                        m_EndA = {}, m_EndB = {};   // the middle of its underside and of its top as it was made (a tube: its first and last point), where they are now
+    };
+    struct model
+    {
+        std::vector<std::string>    m_Errors;       // empty = the file is good
+        std::vector<solid>          m_Solids;
+        box                         m_Box;
+        std::size_t                 m_nTriangles = 0;
+    };
+
+    //----------------------------------------------------------------------------------------------
+    // The formula evaluator: + - * / unary minus, brackets, min(a,b), max(a,b), numbers, names
+    //----------------------------------------------------------------------------------------------
+    namespace details
+    {
+        inline bool Reserved( const std::string& N )
+        {
+            for( auto p : { "min", "max", "floor", "round", "sin", "cos", "tan", "sqrt", "atan2", "i" } ) if( N == p ) return true;
+            return N.empty();
+        }
+        struct eval
+        {
+            const std::map<std::string, float>& m_Values;
+            const char*                         m_p;
+            std::string                         m_Error;
+
+            void  Skip() { while( *m_p == ' ' || *m_p == '\t' ) ++m_p; }
+            bool  Take( char c ) { Skip(); if( *m_p == c ) { ++m_p; return true; } return false; }
+
+            float Primary()
+            {
+                Skip();
+                if( Take('(') ) { float v = Sum(); if( !Take(')') && m_Error.empty() ) m_Error = "a bracket is not closed"; return v; }
+                if( Take('-') ) return -Primary();
+                if( Take('+') ) return Primary();
+                if( (*m_p >= '0' && *m_p <= '9') || *m_p == '.' )
+                {
+                    char* pEnd = nullptr; const float v = std::strtof( m_p, &pEnd ); m_p = pEnd; return v;
+                }
+                if( std::isalpha( static_cast<unsigned char>(*m_p) ) || *m_p == '_' )
+                {
+                    std::string Name;
+                    while( std::isalnum( static_cast<unsigned char>(*m_p) ) || *m_p == '_' ) Name += *m_p++;
+                    if( Name == "min" || Name == "max" )
+                    {
+                        if( !Take('(') ) { if( m_Error.empty() ) m_Error = Name + " needs two values in brackets"; return 0; }
+                        const float a = Sum();
+                        if( !Take(',') ) { if( m_Error.empty() ) m_Error = Name + " needs two values separated by a comma"; return 0; }
+                        const float b = Sum();
+                        if( !Take(')') && m_Error.empty() ) m_Error = "a bracket is not closed";
+                        return Name == "min" ? std::min( a, b ) : std::max( a, b );
+                    }
+                    if( Name == "floor" || Name == "round" )
+                    {
+                        if( !Take('(') ) { if( m_Error.empty() ) m_Error = Name + " needs a value in brackets"; return 0; }
+                        const float a = Sum();
+                        if( !Take(')') && m_Error.empty() ) m_Error = "a bracket is not closed";
+                        return Name == "floor" ? std::floor( a + 1e-5f ) : std::round( a );
+                    }
+                    if( Name == "sin" || Name == "cos" || Name == "tan" || Name == "sqrt" )
+                    {
+                        if( !Take('(') ) { if( m_Error.empty() ) m_Error = Name + " needs a value in brackets"; return 0; }
+                        const float a = Sum();
+                        if( !Take(')') && m_Error.empty() ) m_Error = "a bracket is not closed";
+                        const float r = a * 3.14159265358979f / 180.0f;
+                        if( Name == "sqrt" ) { if( a < 0 ) { if( m_Error.empty() ) m_Error = "the square root of a number below zero"; return 0; } return std::sqrt( a ); }
+                        return Name == "sin" ? std::sin( r ) : Name == "cos" ? std::cos( r ) : std::tan( r );
+                    }
+                    if( Name == "atan2" )
+                    {
+                        if( !Take('(') ) { if( m_Error.empty() ) m_Error = "atan2 needs two values in brackets"; return 0; }
+                        const float a = Sum();
+                        if( !Take(',') ) { if( m_Error.empty() ) m_Error = "atan2 needs two values separated by a comma"; return 0; }
+                        const float b = Sum();
+                        if( !Take(')') && m_Error.empty() ) m_Error = "a bracket is not closed";
+                        return std::atan2( a, b ) * 180.0f / 3.14159265358979f;
+                    }
+                    if( auto It = m_Values.find( Name ); It != m_Values.end() ) return It->second;
+                    if( Name == "i" ) { if( m_Error.empty() ) m_Error = "'i' (the number of the copy) can be used in a part's Pos and Rot only"; return 0; }
+                    if( m_Error.empty() ) m_Error = "'" + Name + "' is not a parameter";
+                    return 0;
+                }
+                if( m_Error.empty() ) m_Error = *m_p ? std::format( "'{}' is not expected here", *m_p ) : std::string( "the formula ends too early" );
+                return 0;
+            }
+            float Product()
+            {
+                float v = Primary();
+                for(;;)
+                {
+                    if( Take('*') ) v *= Primary();
+                    else if( Take('/') ) { const float d = Primary(); if( d == 0 && m_Error.empty() ) m_Error = "a division by zero"; v = d == 0 ? 0 : v / d; }
+                    else return v;
+                }
+            }
+            float Sum()
+            {
+                float v = Product();
+                for(;;)
+                {
+                    if( Take('+') ) v += Product();
+                    else if( Take('-') ) v -= Product();
+                    else return v;
+                }
+            }
+        };
+
+        inline std::vector<std::string> Words( const std::string& S )
+        {
+            std::vector<std::string> L; std::string W;
+            for( char c : S ) { if( c == ' ' || c == ',' || c == '\t' ) { if( !W.empty() ) L.push_back( W ); W.clear(); } else W += c; }
+            if( !W.empty() ) L.push_back( W );
+            if( L.size() == 1 && L[0] == "-" ) L.clear();
+            return L;
+        }
+
+        inline vec3  Sub( const vec3& A, const vec3& B ) { return { A[0] - B[0], A[1] - B[1], A[2] - B[2] }; }
+        inline vec3  Add( const vec3& A, const vec3& B ) { return { A[0] + B[0], A[1] + B[1], A[2] + B[2] }; }
+        inline vec3  Mul( const vec3& A, float s )       { return { A[0] * s, A[1] * s, A[2] * s }; }
+        inline float Dot( const vec3& A, const vec3& B ) { return A[0] * B[0] + A[1] * B[1] + A[2] * B[2]; }
+        inline vec3  Cross( const vec3& A, const vec3& B ) { return { A[1] * B[2] - A[2] * B[1], A[2] * B[0] - A[0] * B[2], A[0] * B[1] - A[1] * B[0] }; }
+        inline float Len( const vec3& A ) { return std::sqrt( Dot( A, A ) ); }
+        inline vec3  Norm( const vec3& A ) { const float l = Len( A ); return l > 1e-12f ? Mul( A, 1.0f / l ) : vec3{ 0, 1, 0 }; }
+
+        // Turn round X, then Y, then Z (degrees)
+        inline vec3 Turn( vec3 P, const vec3& Deg )
+        {
+            for( int a = 0; a < 3; ++a )
+            {
+                if( Deg[a] == 0 ) continue;
+                const float t = Deg[a] * pi_v / 180.0f, c = std::cos(t), s = std::sin(t);
+                const int b = (a + 1) % 3, d = (a + 2) % 3;
+                const float pb = P[b] * c - P[d] * s, pd = P[b] * s + P[d] * c;
+                P[b] = pb; P[d] = pd;
+            }
+            return P;
+        }
+
+        // A shape being made, round its own centre
+        struct mesh
+        {
+            std::vector<corner>                         m_Corners;
+            std::vector<std::array<std::int32_t, 3>>    m_Triangles;
+            std::vector<std::array<vec3, 2>>            m_Stretches;        // a tube's stretches (two ends each), for touching
+
+            std::int32_t Corner( const vec3& P, const vec3& N ) { m_Corners.push_back( { P, N } ); return std::int32_t( m_Corners.size() - 1 ); }
+            // Counter-clockwise seen from outside. A triangle without area (a point of a cone, the axis of a turned shape) is left out.
+            void Triangle( std::int32_t a, std::int32_t b, std::int32_t c )
+            {
+                const auto N = Cross( Sub( m_Corners[b].m_Pos, m_Corners[a].m_Pos ), Sub( m_Corners[c].m_Pos, m_Corners[a].m_Pos ) );
+                if( Dot( N, N ) < 1e-16f ) return;
+                m_Triangles.push_back( { a, b, c } );
+            }
+            void Quad( std::int32_t a, std::int32_t b, std::int32_t c, std::int32_t d ) { Triangle( a, b, c ); Triangle( a, c, d ); }
+        };
+
+        inline void Box( mesh& M, const vec3& Size )
+        {
+            static constexpr int corner_v[4][2] = { {-1,-1}, {1,-1}, {1,1}, {-1,1} };
+            for( int a = 0; a < 3; ++a ) for( int s = -1; s <= 1; s += 2 )
+            {
+                const int b = (a + 1) % 3, c = (a + 2) % 3;
+                vec3 N = {}; N[a] = float(s);
+                std::int32_t iv[4];
+                for( int k = 0; k < 4; ++k )
+                {
+                    vec3 P; P[a] = s * Size[a] * 0.5f; P[b] = corner_v[k][0] * Size[b] * 0.5f; P[c] = corner_v[k][1] * Size[c] * 0.5f;
+                    iv[k] = M.Corner( P, N );
+                }
+                if( s > 0 ) M.Quad( iv[0], iv[1], iv[2], iv[3] ); else M.Quad( iv[3], iv[2], iv[1], iv[0] );
+            }
+        }
+
+        // A box whose top is narrower along X than its bottom: Top is the top's width as a part of the bottom's (0 = a ridge).
+        inline void Wedge( mesh& M, const vec3& Size, float Top )
+        {
+            const float hx = Size[0] * 0.5f, hy = Size[1] * 0.5f, hz = Size[2] * 0.5f, tx = hx * Top;
+            const vec3 P[8] = { { -hx, -hy, -hz }, { hx, -hy, -hz }, { hx, -hy, hz }, { -hx, -hy, hz }, { -tx, hy, -hz }, { tx, hy, -hz }, { tx, hy, hz }, { -tx, hy, hz } };
+            auto Face = [&]( int a, int b, int c, int d )
+            {
+                vec3 N = Cross( Sub( P[b], P[a] ), Sub( P[c], P[a] ) ); if( Dot( N, N ) < 1e-16f ) N = Cross( Sub( P[c], P[a] ), Sub( P[d], P[a] ) );
+                N = Norm( N );
+                M.Quad( M.Corner( P[a], N ), M.Corner( P[b], N ), M.Corner( P[c], N ), M.Corner( P[d], N ) );
+            };
+            Face( 0, 1, 2, 3 );     // bottom
+            Face( 7, 6, 5, 4 );     // top
+            Face( 3, 2, 6, 7 );     // front (+Z)
+            Face( 1, 0, 4, 5 );     // back
+            Face( 2, 1, 5, 6 );     // +X slope
+            Face( 0, 3, 7, 4 );     // -X slope
+        }
+
+        // An outline (r, y) turned round Y. r is a factor of the two half sizes, so the shape may be oval.
+        // The outline runs from the bottom to the top with the outside on its right; Sweep under 360 leaves it open at the two cuts.
+        inline void Turned( mesh& M, const std::vector<std::array<float, 2>>& Outline, float rx, float rz, int Sides, float SweepDeg )
+        {
+            const bool Closed = SweepDeg >= 359.999f;
+            const int  nCols  = Sides + 1;
+            for( std::size_t i = 0; i + 1 < Outline.size(); ++i )
+            {
+                const float r0 = Outline[i][0], y0 = Outline[i][1], r1 = Outline[i + 1][0], y1 = Outline[i + 1][1];
+                if( std::abs( r0 - r1 ) < 1e-7f && std::abs( y0 - y1 ) < 1e-7f ) continue;
+                // The outline's normal in its own plane: to the right of its direction
+                const float rAvg = 0.5f * ( rx + rz );
+                float nr = ( y1 - y0 ), ny = -( r1 - r0 ) * rAvg; { const float l = std::sqrt( nr * nr + ny * ny ); nr /= l; ny /= l; }
+                std::vector<std::int32_t> Lo( nCols ), Hi( nCols );
+                for( int k = 0; k < nCols; ++k )
+                {
+                    const float t = ( SweepDeg * pi_v / 180.0f ) * float( Closed ? k % Sides : k ) / float( Sides );
+                    const float c = std::cos(t), s = std::sin(t);
+                    const vec3 N = Norm( { nr * c / std::max( rx, 1e-6f ) * rAvg, ny, nr * s / std::max( rz, 1e-6f ) * rAvg } );
+                    Lo[k] = M.Corner( { c * rx * r0, y0, s * rz * r0 }, N );
+                    Hi[k] = M.Corner( { c * rx * r1, y1, s * rz * r1 }, N );
+                }
+                for( int k = 0; k < Sides; ++k ) M.Quad( Lo[k], Hi[k], Hi[k + 1], Lo[k + 1] );
+            }
+        }
+
+        // A round tube along a list of points, with flat ends. Corners sharper than nothing are rounded when Bend > 0.
+        inline void Tube( mesh& M, std::vector<vec3> Points, float Radius, float Bend, int Sides )
+        {
+            // Round the corners: each inner point becomes a short arc
+            if( Bend > 0 && Points.size() > 2 )
+            {
+                std::vector<vec3> Out{ Points.front() };
+                for( std::size_t i = 1; i + 1 < Points.size(); ++i )
+                {
+                    const vec3 A = Norm( Sub( Points[i - 1], Points[i] ) ), B = Norm( Sub( Points[i + 1], Points[i] ) );
+                    const float Cos = std::clamp( Dot( A, B ), -1.0f, 1.0f ), Half = std::acos( Cos ) * 0.5f;        // half the angle between the two stretches
+                    if( Half > pi_v * 0.5f - 0.01f || Half < 0.01f ) { Out.push_back( Points[i] ); continue; }       // straight on, or folded back
+                    float Cut = Bend / std::tan( Half );
+                    Cut = std::min( { Cut, Len( Sub( Points[i - 1], Points[i] ) ) * 0.49f, Len( Sub( Points[i + 1], Points[i] ) ) * 0.49f } );
+                    const float R  = Cut * std::tan( Half );
+                    const vec3  P0 = Add( Points[i], Mul( A, Cut ) ), P1 = Add( Points[i], Mul( B, Cut ) );
+                    const vec3  C  = Add( Points[i], Mul( Norm( Add( A, B ) ), R / std::sin( Half ) ) );
+                    constexpr int steps_v = 6;
+                    for( int k = 0; k <= steps_v; ++k )
+                    {
+                        // From P0 to P1 round C: mix the two spokes and put the point back on the circle
+                        const float t = float(k) / steps_v;
+                        const vec3 Spoke = Norm( Add( Mul( Sub( P0, C ), 1 - t ), Mul( Sub( P1, C ), t ) ) );
+                        Out.push_back( Add( C, Mul( Spoke, R ) ) );
+                    }
+                }
+                Out.push_back( Points.back() );
+                Points = std::move( Out );
+            }
+
+            // A ring at every point, carried along so it does not twist
+            std::vector<std::vector<std::int32_t>> Rings;
+            vec3 Side = {};
+            for( std::size_t i = 0; i < Points.size(); ++i )
+            {
+                vec3 Dir;
+                if( i == 0 )                       Dir = Norm( Sub( Points[1], Points[0] ) );
+                else if( i + 1 == Points.size() )  Dir = Norm( Sub( Points[i], Points[i - 1] ) );
+                else                               Dir = Norm( Add( Norm( Sub( Points[i], Points[i - 1] ) ), Norm( Sub( Points[i + 1], Points[i] ) ) ) );
+                if( i == 0 ) Side = std::abs( Dir[1] ) < 0.9f ? Norm( Cross( { 0, 1, 0 }, Dir ) ) : Norm( Cross( { 1, 0, 0 }, Dir ) );
+                else         Side = Norm( Sub( Side, Mul( Dir, Dot( Side, Dir ) ) ) );
+                const vec3 Up = Cross( Dir, Side );
+                // At a corner the ring is stretched so the tube keeps its width on both stretches
+                float Stretch = 1.0f;
+                if( i > 0 && i + 1 < Points.size() ) Stretch = 1.0f / std::max( 0.3f, Dot( Dir, Norm( Sub( Points[i], Points[i - 1] ) ) ) );
+                std::vector<std::int32_t> Ring( Sides + 1 );
+                for( int k = 0; k <= Sides; ++k )
+                {
+                    const float t = 2 * pi_v * float( k % Sides ) / float( Sides );
+                    const vec3 N = Add( Mul( Side, std::cos(t) ), Mul( Up, std::sin(t) ) );
+                    Ring[k] = M.Corner( Add( Points[i], Mul( N, Radius * Stretch ) ), N );
+                }
+                Rings.push_back( Ring );
+                if( i > 0 ) M.m_Stretches.push_back( { Points[i - 1], Points[i] } );
+            }
+            for( std::size_t i = 0; i + 1 < Rings.size(); ++i ) for( int k = 0; k < Sides; ++k ) M.Quad( Rings[i][k], Rings[i][k + 1], Rings[i + 1][k + 1], Rings[i + 1][k] );
+            // The two ends
+            for( int e = 0; e < 2; ++e )
+            {
+                const auto& Ring = e ? Rings.back() : Rings.front();
+                const vec3  P    = e ? Points.back() : Points.front();
+                const vec3  N    = e ? Norm( Sub( Points.back(), Points[Points.size() - 2] ) ) : Norm( Sub( Points[0], Points[1] ) );
+                const auto  iC   = M.Corner( P, N );
+                std::vector<std::int32_t> Rim( Sides );
+                for( int k = 0; k < Sides; ++k ) Rim[k] = M.Corner( M.m_Corners[Ring[k]].m_Pos, N );
+                for( int k = 0; k < Sides; ++k ) { if( e ) M.Triangle( iC, Rim[k], Rim[(k + 1) % Sides] ); else M.Triangle( iC, Rim[(k + 1) % Sides], Rim[k] ); }
+            }
+        }
+    }
+
+    // -> true and the value, or false and why
+    inline bool Formula( const std::string& Text, const std::map<std::string, float>& Values, float& Out, std::string& Why )
+    {
+        details::eval E{ Values, Text.c_str(), {} };
+        Out = E.Sum();
+        E.Skip();
+        if( E.m_Error.empty() && *E.m_p ) E.m_Error = std::format( "'{}' is not expected here", *E.m_p );
+        Why = E.m_Error;
+        return Why.empty() && std::isfinite( Out );
+    }
+
+    //----------------------------------------------------------------------------------------------
+    // Evaluate: the parameters (with a slider's values over them), every part's shape and copies, the checks
+    //----------------------------------------------------------------------------------------------
+    inline model Evaluate( const source& S, const std::map<std::string, float>& Sliders = {} )
+    {
+        using namespace details;
+        model M;
+        auto Bad = [&]( std::string Text ) { M.m_Errors.push_back( std::move( Text ) ); };
+
+        std::map<std::string, float> Values;
+        for( auto& P : S.m_Params )
+        {
+            float v = P.m_Value;
+            if( auto It = Sliders.find( P.m_Name ); It != Sliders.end() ) v = It->second;
+            if( Reserved( P.m_Name ) ) Bad( std::format( "parameter '{}': that name cannot be used", P.m_Name ) );
+            if( Values.count( P.m_Name ) ) Bad( std::format( "parameter '{}' is there twice", P.m_Name ) );
+            if( P.m_Min > P.m_Max ) Bad( std::format( "parameter '{}': Min {} is above Max {}", P.m_Name, P.m_Min, P.m_Max ) );
+            else if( v < P.m_Min || v > P.m_Max ) Bad( std::format( "parameter '{}' is {}, outside its range {} to {}", P.m_Name, v, P.m_Min, P.m_Max ) );
+            Values[P.m_Name] = v;
+        }
+        // Named values: worked out once, in the order they are written; each may use the parameters and the values above it
+        for( auto& V : S.m_Values )
+        {
+            if( Reserved( V.m_Name ) ) { Bad( std::format( "value '{}': that name cannot be used", V.m_Name ) ); continue; }
+            if( Values.count( V.m_Name ) ) { Bad( std::format( "value '{}': there is already a parameter or a value with that name", V.m_Name ) ); continue; }
+            float v = 0; std::string Why;
+            if( !Formula( V.m_Formula, Values, v, Why ) ) { Bad( std::format( "value '{}', Formula \"{}\": {} (a value may use the parameters and the values written above it)", V.m_Name, V.m_Formula, Why.empty() ? "not a number" : Why ) ); continue; }
+            Values[V.m_Name] = v;
+        }
+        for( auto& [Name, v] : Sliders ) if( !std::any_of( S.m_Params.begin(), S.m_Params.end(), [&]( auto& P ){ return P.m_Name == Name; } ) ) Bad( std::format( "'{}' is not a parameter of this model", Name ) );
+
+        static const char* const axis_v[3] = { "X", "Y", "Z" };
+        // -> false when a formula is bad; says where
+        auto Number = [&]( const std::string& Text, float& Out, const std::string& Where ) -> bool
+        {
+            std::string Why;
+            if( Formula( Text, Values, Out, Why ) ) return true;
+            Bad( std::format( "{} \"{}\": {}", Where, Text, Why.empty() ? "not a number" : Why ) );
+            return false;
+        };
+        auto Three = [&]( const text3& Text, vec3& Out, const std::string& Where ) -> bool
+        {
+            bool Ok = true;
+            for( int a = 0; a < 3; ++a ) Ok = Number( Text[a], Out[a], std::format( "{} {}", Where, axis_v[a] ) ) && Ok;
+            return Ok;
+        };
+
+        // Args, repeats, profiles and paths must name things that exist
+        std::map<std::string, int> PartIndex;
+        for( std::size_t i = 0; i < S.m_Parts.size(); ++i )
+        {
+            const auto& N = S.m_Parts[i].m_Name;
+            if( N.empty() || N == "floor" || N == "-" ) Bad( std::format( "part {}: it needs a name, and 'floor' and '-' are taken", i ) );
+            else if( PartIndex.count( N ) ) Bad( std::format( "part '{}' is there twice", N ) );
+            else PartIndex[N] = int(i);
+        }
+        for( auto& A : S.m_Args )    if( !PartIndex.count( A.m_Part ) ) Bad( std::format( "the Arg record names part '{}', which is not a part", A.m_Part ) );
+        for( auto& R : S.m_Repeats ) if( !PartIndex.count( R.m_Part ) ) Bad( std::format( "the Repeat record names part '{}', which is not a part", R.m_Part ) );
+
+        // Groups: parts that repeat together as one thing. Made where they are written, then moved by Pos, then repeated.
+        struct gcopy { vec3 m_Off; float m_Turn; };
+        std::map<std::string, std::vector<gcopy>> GroupOf;      // a part's name -> the copies of its group
+        {
+            std::set<std::string> Seen;
+            for( auto& G : S.m_Groups )
+            {
+                const std::string Where = std::format( "group '{}'", G.m_Name );
+                if( G.m_Name.empty() || !Seen.insert( G.m_Name ).second ) { Bad( std::format( "{}: a group needs a name of its own", Where ) ); continue; }
+                float Count = 1, TurnDeg = 0; vec3 GPos = {}, Step = {};
+                const bool Good = Number( G.m_Count, Count, Where + ", Count" ) & Three( G.m_Pos, GPos, Where + ", Pos" ) & Three( G.m_Step, Step, Where + ", Step" ) & Number( G.m_Turn, TurnDeg, Where + ", Turn" );
+                if( !Good ) continue;
+                if( std::abs( Count - std::round( Count ) ) > 1e-3f || Count < 1 || Count > 1000 ) { Bad( std::format( "{}: Count \"{}\" is {}; it must be a whole number, 1 to 1000 (floor(...) and round(...) make one)", Where, G.m_Count, Count ) ); continue; }
+                std::vector<gcopy> L;
+                for( int k = 0; k < int( std::round( Count ) ); ++k ) L.push_back( { Add( GPos, Mul( Step, float(k) ) ), TurnDeg * k } );
+                const auto Names = Words( G.m_Parts );
+                if( Names.empty() ) Bad( std::format( "{}: Parts names no part", Where ) );
+                for( auto& N : Names )
+                {
+                    if( !PartIndex.count( N ) ) Bad( std::format( "{}: Parts names '{}', which is not a part", Where, N ) );
+                    else if( GroupOf.count( N ) ) Bad( std::format( "{}: part '{}' is already in another group; a part can be in one", Where, N ) );
+                    else GroupOf[N] = L;
+                }
+            }
+        }
+
+        std::map<std::string, std::vector<int>> ByPart;         // a part's name -> its solids
+
+        for( std::size_t iPart = 0; iPart < S.m_Parts.size(); ++iPart )
+        {
+            const auto& P = S.m_Parts[iPart];
+            if( !PartIndex.count( P.m_Name ) || PartIndex[P.m_Name] != int(iPart) ) continue;
+            ByPart[P.m_Name];
+            const std::string Where = std::format( "part '{}'", P.m_Name );
+            bool Ok = true;
+
+            // This part's args, each used once and known to the shape
+            std::map<std::string, std::string> Args;
+            for( auto& A : S.m_Args ) if( A.m_Part == P.m_Name )
+            {
+                if( Args.count( A.m_Name ) ) { Bad( std::format( "{}: Arg '{}' is there twice", Where, A.m_Name ) ); Ok = false; }
+                Args[A.m_Name] = A.m_Value;
+            }
+            auto Allowed = [&]( std::initializer_list<const char*> Names )
+            {
+                for( auto& [Name, Value] : Args )
+                {
+                    bool Found = Name == "if";
+                    for( auto p : Names ) Found = Found || Name == p;
+                    if( !Found ) { std::string L = "if"; for( auto p : Names ) { L += ", "; L += p; } Bad( std::format( "{}: a {} has no Arg '{}' (it has: {})", Where, P.m_Shape, Name, L ) ); Ok = false; }
+                }
+            };
+            auto ArgNumber = [&]( const char* pName, float Default, float Lo, float Hi ) -> float
+            {
+                auto It = Args.find( pName ); if( It == Args.end() ) return Default;
+                float v = Default;
+                if( !Number( It->second, v, std::format( "{}, Arg {}", Where, pName ) ) ) { Ok = false; return Default; }
+                if( v < Lo || v > Hi ) { Bad( std::format( "{}: Arg {} is {}, it must be {} to {}", Where, pName, v, Lo, Hi ) ); Ok = false; return Default; }
+                return v;
+            };
+
+            // if: a part that is switched off is simply not there
+            if( auto It = Args.find( "if" ); It != Args.end() )
+            {
+                float v = 1; if( !Number( It->second, v, Where + ", Arg if" ) ) continue;
+                if( v == 0 ) { Allowed( { "sides", "top", "profile", "sweep", "path", "bend", "section" } ); continue; }
+            }
+
+            vec3 Size = {}, Pos = {}, Rot = {};
+            Ok = Three( P.m_Size, Size, Where + ", Size" ) && Ok;
+            // Pos and Rot may use i, the number of the copy (0 for a part without a Repeat)
+            auto PosRot = [&]( int i, vec3& OutPos, vec3& OutRot )
+            {
+                Values["i"] = float(i);
+                const bool Good = Three( P.m_Pos, OutPos, Where + ", Pos" ) & Three( P.m_Rot, OutRot, Where + ", Rot" );
+                Values.erase( "i" );
+                return Good;
+            };
+            Ok = PosRot( 0, Pos, Rot ) && Ok;
+            vec3 EndA = { 0, 0, 0 }, EndB = { 0, 0, 0 };
+
+            mesh Mesh;
+            const bool isTube = P.m_Shape == "tube";
+            if( Ok ) for( int a = 0; a < 3; ++a )
+            {
+                if( isTube && a > 0 ) { if( Size[a] != 0 ) { Bad( std::format( "{}: a tube's Size is its thickness and then \"0\" \"0\"", Where ) ); Ok = false; } continue; }
+                if( Size[a] <= 0 ) { Bad( std::format( "{}, Size {} \"{}\" is {}: a size must be above 0", Where, axis_v[a], P.m_Size[a], Size[a] ) ); Ok = false; }
+            }
+
+            if( P.m_Shape == "box" )
+            {
+                Allowed( {} );
+                if( Ok ) Box( Mesh, Size );
+            }
+            else if( P.m_Shape == "cyl" )
+            {
+                Allowed( { "sides", "top" } );
+                const int   Sides = int( ArgNumber( "sides", 16, 3, 128 ) );
+                const float Top   = ArgNumber( "top", 1, 0, 100 );
+                if( Ok ) Turned( Mesh, { { 0, -Size[1] * 0.5f }, { 1, -Size[1] * 0.5f }, { Top, Size[1] * 0.5f }, { 0, Size[1] * 0.5f } }, Size[0] * 0.5f, Size[2] * 0.5f, Sides, 360 );
+                if( Ok && Top > 1 ) { Bad( std::format( "{}: Arg top is {}; it is the top's width as a part of the bottom's, 0 to 1 (turn the part over for a wider top)", Where, Top ) ); Ok = false; }
+            }
+            else if( P.m_Shape == "wedge" )
+            {
+                Allowed( { "top" } );
+                const float Top = ArgNumber( "top", 0, 0, 1 );
+                if( Ok ) Wedge( Mesh, Size, Top );
+            }
+            else if( P.m_Shape == "ring" )
+            {
+                Allowed( { "sides", "section" } );
+                const int Sides   = int( ArgNumber( "sides", 24, 3, 128 ) );
+                const int Section = int( ArgNumber( "section", 8, 3, 32 ) );
+                if( Ok && ( Size[1] * 2 >= Size[0] || Size[1] * 2 >= Size[2] ) ) { Bad( std::format( "{}: a ring's Size is its outer width, the thickness of its bar, its outer depth; the bar ({}) must be under half of the width and the depth, or there is no hole", Where, Size[1] ) ); Ok = false; }
+                if( Ok )
+                {
+                    // The bar's round section sits inside the outer width; along Z it is squeezed with the ring when the ring is oval
+                    const float a = Size[1] / Size[0], c = 1 - a;
+                    std::vector<std::array<float, 2>> Outline;
+                    for( int k = 0; k <= Section; ++k ) { const float f = pi_v * ( -0.5f + 2.0f * float( k % Section ) / float( Section ) ); Outline.push_back( { c + a * std::cos( f ), Size[1] * 0.5f * std::sin( f ) } ); }
+                    Turned( Mesh, Outline, Size[0] * 0.5f, Size[2] * 0.5f, Sides, 360 );
+                }
+            }
+            else if( P.m_Shape == "sphere" )
+            {
+                Allowed( { "sides" } );
+                const int Sides = int( ArgNumber( "sides", 16, 4, 128 ) );
+                std::vector<std::array<float, 2>> Outline;
+                for( int k = 0; k <= Sides / 2; ++k ) { const float t = pi_v * float(k) / float( Sides / 2 ); Outline.push_back( { std::sin(t), -std::cos(t) * Size[1] * 0.5f } ); }
+                if( Ok ) Turned( Mesh, Outline, Size[0] * 0.5f, Size[2] * 0.5f, Sides, 360 );
+            }
+            else if( P.m_Shape == "lathe" )
+            {
+                Allowed( { "sides", "sweep", "profile" } );
+                const int   Sides = int( ArgNumber( "sides", 24, 3, 128 ) );
+                const float Sweep = ArgNumber( "sweep", 360, 1, 360 );
+                std::vector<std::array<float, 2>> Outline;
+                if( auto It = Args.find( "profile" ); It == Args.end() ) { Bad( std::format( "{}: a lathe needs an Arg 'profile' that names an outline of the Profile record", Where ) ); Ok = false; }
+                else
+                {
+                    for( auto& Pt : S.m_Profiles ) if( Pt.m_Name == It->second )
+                    {
+                        float r = 0, y = 0;
+                        const bool Both = Number( Pt.m_R, r, std::format( "profile '{}', R", Pt.m_Name ) ) & Number( Pt.m_Y, y, std::format( "profile '{}', Y", Pt.m_Name ) );
+                        if( !Both ) { Ok = false; continue; }
+                        if( r < 0 || r > 1 || y < 0 || y > 1 ) { Bad( std::format( "profile '{}': the point {} {} is outside 0 to 1 (R is a part of the half width, Y a part of the height)", Pt.m_Name, r, y ) ); Ok = false; }
+                        Outline.push_back( { r, ( y - 0.5f ) * Size[1] } );
+                    }
+                    if( Outline.size() < 2 ) { Bad( std::format( "{}: profile '{}' has fewer than 2 points in the Profile record", Where, It->second ) ); Ok = false; }
+                }
+                if( Ok ) Turned( Mesh, Outline, Size[0] * 0.5f, Size[2] * 0.5f, Sides, Sweep );
+            }
+            else if( isTube )
+            {
+                Allowed( { "sides", "path", "bend" } );
+                const int   Sides = int( ArgNumber( "sides", 12, 3, 64 ) );
+                const float Bend  = ArgNumber( "bend", 0, 0, 100 );
+                std::vector<vec3> Points;
+                if( auto It = Args.find( "path" ); It == Args.end() ) { Bad( std::format( "{}: a tube needs an Arg 'path' that names a line of the Path record", Where ) ); Ok = false; }
+                else
+                {
+                    for( auto& Pt : S.m_Paths ) if( Pt.m_Name == It->second )
+                    {
+                        vec3 V = {};
+                        if( !Three( Pt.m_Point, V, std::format( "path '{}', Point", Pt.m_Name ) ) ) { Ok = false; continue; }
+                        if( !Points.empty() && Len( Sub( V, Points.back() ) ) < 1e-5f ) { Bad( std::format( "path '{}': two points after one another are the same", Pt.m_Name ) ); Ok = false; continue; }
+                        Points.push_back( V );
+                    }
+                    if( Points.size() < 2 ) { Bad( std::format( "{}: path '{}' has fewer than 2 points in the Path record", Where, It->second ) ); Ok = false; }
+                }
+                if( Ok ) { Tube( Mesh, Points, Size[0] * 0.5f, Bend, Sides ); EndA = Points.front(); EndB = Points.back(); }
+            }
+            else { Bad( std::format( "{}: shape '{}' is not known (box, wedge, cyl, sphere, ring, lathe, tube)", Where, P.m_Shape ) ); Ok = false; }
+
+            int iMaterial = -1;
+            for( std::size_t i = 0; i < S.m_Materials.size(); ++i ) if( S.m_Materials[i].m_Name == P.m_Material ) iMaterial = int(i);
+            if( iMaterial < 0 ) { Bad( std::format( "{}: material '{}' is not in the Material record", Where, P.m_Material ) ); Ok = false; }
+
+            // The copies. Each is: where its centre is, how it is turned, and which sides it is mirrored on.
+            if( !isTube ) { EndA = { 0, -Size[1] * 0.5f, 0 }; EndB = { 0, Size[1] * 0.5f, 0 }; }
+            struct copy { vec3 m_Pos; float m_TurnY; std::array<bool, 3> m_Flip; vec3 m_Rot; };
+            std::vector<copy> Copies{ { Pos, 0, { false, false, false }, Rot } };
+            int nRepeats = 0;
+            for( auto& R : S.m_Repeats ) if( R.m_Part == P.m_Name )
+            {
+                if( ++nRepeats > 1 ) { Bad( std::format( "{}: it has two lines in the Repeat record; one is the most", Where ) ); Ok = false; break; }
+                float Count = 1, TurnDeg = 0; vec3 Step = {};
+                const bool Good = Number( R.m_Count, Count, Where + ", Repeat Count" ) & Three( R.m_Step, Step, Where + ", Repeat Step" ) & Number( R.m_Turn, TurnDeg, Where + ", Repeat Turn" );
+                if( !Good ) { Ok = false; continue; }
+                if( std::abs( Count - std::round( Count ) ) > 1e-3f || Count < 1 || Count > 1000 ) { Bad( std::format( "{}: Repeat Count \"{}\" is {}; it must be a whole number, 1 to 1000 (floor(...) and round(...) make one)", Where, R.m_Count, Count ) ); Ok = false; continue; }
+                Copies.clear();
+                for( int i = 0; i < int( std::round( Count ) ); ++i )
+                {
+                    vec3 PosI = Pos, RotI = Rot;
+                    if( i > 0 && !PosRot( i, PosI, RotI ) ) { Ok = false; break; }
+                    vec3 C = Add( PosI, Mul( Step, float(i) ) );
+                    C = Turn( C, { 0, TurnDeg * i, 0 } );
+                    Copies.push_back( { C, TurnDeg * i, { false, false, false }, RotI } );
+                }
+            }
+            for( auto& W : Words( P.m_Mirror ) )
+            {
+                const int a = W == "x" ? 0 : W == "y" ? 1 : W == "z" ? 2 : -1;
+                if( a < 0 ) { Bad( std::format( "{}: Mirror '{}' is not x, y or z", Where, W ) ); Ok = false; continue; }
+                const auto n = Copies.size();
+                for( std::size_t i = 0; i < n; ++i ) { copy C = Copies[i]; C.m_Flip[a] = !C.m_Flip[a]; Copies.push_back( C ); }
+            }
+            if( !Ok ) continue;
+
+            static const std::vector<gcopy> one_v{ { { 0, 0, 0 }, 0 } };
+            const auto& GCopies = GroupOf.count( P.m_Name ) ? GroupOf[P.m_Name] : one_v;
+            const std::size_t nAll = Copies.size() * GCopies.size();
+            for( std::size_t iAll = 0; iAll < nAll; ++iAll )
+            {
+                const auto& C = Copies[iAll % Copies.size()];
+                const auto& G = GCopies[iAll / Copies.size()];
+                const std::size_t i = iAll;
+                solid So;
+                So.m_Name       = nAll == 1 ? P.m_Name : std::format( "{}.{}", P.m_Name, i );
+                So.m_iPart      = int(iPart);
+                So.m_iMaterial  = iMaterial;
+                const bool isTurned = C.m_Rot[0] != 0 || C.m_Rot[1] != 0 || C.m_Rot[2] != 0 || std::fmod( std::abs( C.m_TurnY + G.m_Turn ), 180.0f ) != 0;
+                So.m_isPlainBox = P.m_Shape == "box" && !isTurned;
+                const int nFlips = int(C.m_Flip[0]) + int(C.m_Flip[1]) + int(C.m_Flip[2]);
+
+                // A point of the shape -> where it is in the model: turned, turned with its copy, put in place, mirrored
+                auto Place = [&]( vec3 V, bool isDirection )
+                {
+                    V = details::Turn( V, C.m_Rot );
+                    V = details::Turn( V, { 0, C.m_TurnY, 0 } );
+                    if( !isDirection ) V = Add( V, C.m_Pos );
+                    for( int a = 0; a < 3; ++a ) if( C.m_Flip[a] ) V[a] = -V[a];
+                    if( !isDirection ) V = Add( V, G.m_Off );
+                    V = details::Turn( V, { 0, G.m_Turn, 0 } );
+                    return V;
+                };
+                So.m_Corners.reserve( Mesh.m_Corners.size() );
+                for( auto& Co : Mesh.m_Corners ) So.m_Corners.push_back( { Place( Co.m_Pos, false ), Place( Co.m_Normal, true ) } );
+                for( auto& T : Mesh.m_Triangles ) So.m_Triangles.push_back( ( nFlips & 1 ) ? std::array<std::int32_t, 3>{ T[0], T[2], T[1] } : T );
+                So.m_EndA = Place( EndA, false ); So.m_EndB = Place( EndB, false );
+                So.m_Box = { So.m_Corners[0].m_Pos, So.m_Corners[0].m_Pos };
+                for( auto& Co : So.m_Corners ) So.m_Box.Add( Co.m_Pos );
+                if( Mesh.m_Stretches.empty() ) So.m_Pieces.push_back( So.m_Box );
+                else for( auto& St : Mesh.m_Stretches )
+                {
+                    const vec3 A = Place( St[0], false ), B = Place( St[1], false ); const float r = Size[0] * 0.5f;
+                    box Bx{ A, A }; Bx.Add( B );
+                    for( int a = 0; a < 3; ++a ) { Bx.m_Min[a] -= r; Bx.m_Max[a] += r; }
+                    So.m_Pieces.push_back( Bx );
+                }
+                ByPart[P.m_Name].push_back( int(M.m_Solids.size()) );
+                M.m_Solids.push_back( std::move( So ) );
+            }
+        }
+        if( S.m_Parts.empty() ) Bad( "the model has no parts" );
+        else if( M.m_Solids.empty() && M.m_Errors.empty() ) Bad( "every part is switched off, so the model is empty" );
+        if( !M.m_Errors.empty() ) return M;
+
+        M.m_Box = M.m_Solids[0].m_Box;
+        for( auto& So : M.m_Solids ) { M.m_Box.Add( So.m_Box.m_Min ); M.m_Box.Add( So.m_Box.m_Max ); M.m_nTriangles += So.m_Triangles.size(); }
+
+        auto Touch = []( const solid& A, const solid& B ) { for( auto& a : A.m_Pieces ) for( auto& b : B.m_Pieces ) if( a.Touches( b ) ) return true; return false; };
+        auto OnFloor = []( const solid& A ) { return std::abs( A.m_Box.m_Min[1] ) <= touch_tolerance_v; };
+
+        // Check 1: the On statements
+        for( auto& So : M.m_Solids )
+        {
+            for( auto& W : details::Words( S.m_Parts[So.m_iPart].m_On ) )
+            {
+                if( W == "floor" )
+                {
+                    if( !OnFloor( So ) ) Bad( std::format( "part '{}' must be on the floor, but its underside is at {:.3f} m", So.m_Name, So.m_Box.m_Min[1] ) );
+                    continue;
+                }
+                // "name" one copy of it is enough; "all:name" every copy of it; "same:name" the copy with this copy's own number; "name.2" that one copy
+                std::string Name = W; int Mode = 0;
+                if( W.rfind( "all:", 0 ) == 0 )  { Name = W.substr( 4 ); Mode = 1; }
+                if( W.rfind( "same:", 0 ) == 0 ) { Name = W.substr( 5 ); Mode = 2; }
+                auto It = ByPart.find( Name );
+                if( It == ByPart.end() && Mode == 0 )
+                {
+                    // one named copy: "leg.2"
+                    int iOne = -1;
+                    for( std::size_t i = 0; i < M.m_Solids.size(); ++i ) if( M.m_Solids[i].m_Name == W ) iOne = int(i);
+                    if( iOne < 0 ) { Bad( std::format( "part '{}': On names '{}', which is not a part and not a copy of one", So.m_Name, W ) ); continue; }
+                    if( !Touch( So, M.m_Solids[iOne] ) ) Bad( std::format( "part '{}' must touch '{}', but it does not", So.m_Name, W ) );
+                    continue;
+                }
+                if( It == ByPart.end() ) { Bad( std::format( "part '{}': On names '{}', which is not a part", So.m_Name, Name ) ); continue; }
+                if( Mode == 0 )
+                {
+                    bool Any = false;
+                    for( int i : It->second ) Any = Any || Touch( So, M.m_Solids[i] );
+                    if( !Any ) Bad( std::format( "part '{}' must touch '{}', but it does not", So.m_Name, Name ) );
+                }
+                else if( Mode == 1 )
+                {
+                    if( It->second.empty() ) Bad( std::format( "part '{}' must touch every '{}', but there is none", So.m_Name, Name ) );
+                    for( int i : It->second ) if( !Touch( So, M.m_Solids[i] ) ) { Bad( std::format( "part '{}' must touch every '{}', but it does not touch '{}'", So.m_Name, Name, M.m_Solids[i].m_Name ) ); break; }
+                }
+                else
+                {
+                    const auto& Mine = ByPart[S.m_Parts[So.m_iPart].m_Name];
+                    const auto  iAt  = std::size_t( std::find( Mine.begin(), Mine.end(), int( &So - M.m_Solids.data() ) ) - Mine.begin() );
+                    if( Mine.size() != It->second.size() ) Bad( std::format( "part '{}': On says same:{}, but there are {} copies of '{}' and {} of '{}'", So.m_Name, Name, Mine.size(), S.m_Parts[So.m_iPart].m_Name, It->second.size(), Name ) );
+                    else if( !Touch( So, M.m_Solids[It->second[iAt]] ) ) Bad( std::format( "part '{}' must touch '{}', the copy with its own number, but it does not", So.m_Name, M.m_Solids[It->second[iAt]].m_Name ) );
+                }
+            }
+        }
+
+        // Check 2: nothing floats. A part stands when it touches the floor, or touches a part that stands.
+        {
+            std::vector<char> Stands( M.m_Solids.size(), 0 );
+            for( std::size_t i = 0; i < M.m_Solids.size(); ++i ) Stands[i] = OnFloor( M.m_Solids[i] );
+            for( bool Changed = true; Changed; )
+            {
+                Changed = false;
+                for( std::size_t i = 0; i < M.m_Solids.size(); ++i ) if( !Stands[i] )
+                    for( std::size_t j = 0; j < M.m_Solids.size(); ++j ) if( Stands[j] && Touch( M.m_Solids[i], M.m_Solids[j] ) ) { Stands[i] = 1; Changed = true; break; }
+            }
+            for( std::size_t i = 0; i < M.m_Solids.size(); ++i ) if( !Stands[i] )
+                Bad( std::format( "part '{}' floats: it touches nothing that reaches the floor (its underside is at {:.3f} m)", M.m_Solids[i].m_Name, M.m_Solids[i].m_Box.m_Min[1] ) );
+            if( M.m_Box.m_Min[1] < -touch_tolerance_v ) Bad( std::format( "the model goes {:.3f} m below the floor (Y = 0)", -M.m_Box.m_Min[1] ) );
+        }
+
+        // Check 3: nothing is hidden inside a box
+        for( std::size_t i = 0; i < M.m_Solids.size(); ++i ) for( std::size_t j = 0; j < M.m_Solids.size(); ++j )
+            if( i != j && M.m_Solids[j].m_isPlainBox && M.m_Solids[i].m_Box.Inside( M.m_Solids[j].m_Box ) && !( M.m_Solids[i].m_isPlainBox && M.m_Solids[j].m_Box.Inside( M.m_Solids[i].m_Box ) && i < j ) )
+                Bad( std::format( "part '{}' is hidden inside '{}': nobody can see it", M.m_Solids[i].m_Name, M.m_Solids[j].m_Name ) );
+
+        // Check 4: the promised size and the triangle budget
+        vec3 Promised = {};
+        if( Three( S.m_Size, Promised, "the Parts record, Size" ) ) for( int a = 0; a < 3; ++a )
+        {
+            const float Is = M.m_Box.m_Max[a] - M.m_Box.m_Min[a];
+            if( Promised[a] > 0 && std::abs( Is - Promised[a] ) > size_tolerance_v )
+                Bad( std::format( "the whole measures {:.3f} m along {}, but the file promises {:.3f} m", Is, axis_v[a], Promised[a] ) );
+        }
+        if( S.m_Triangles > 0 && M.m_nTriangles > std::size_t( S.m_Triangles ) )
+            Bad( std::format( "the model has {} triangles, more than its budget of {} (fewer sides on round parts is the cheapest saving)", M.m_nTriangles, S.m_Triangles ) );
+        return M;
+    }
+}
+
+//--------------------------------------------------------------------------------------------------
+// The two parts that need the other libraries: reading the file (xtextfile) and making the mesh (xraw3d)
+//--------------------------------------------------------------------------------------------------
+#ifdef TEXTFILE_H
+namespace xparts
+{
+    // -> "" or what is wrong with the file
+    inline std::string Load( source& S, std::wstring_view FileName )
+    {
+        S = {};
+        xtextfile::stream File;
+        const auto Text = []( xerr& Err ) { std::string M( Err.getMessage() ); Err.clear(); return M; };
+        if( auto Err = File.Open( true, FileName, xtextfile::file_type::TEXT ); Err ) return Text( Err );
+        auto T3 = [&]<std::size_t N>( const char (&Name)[N], text3& T ) { return File.Field( Name, T[0], T[1], T[2] ); };
+
+        if( auto Err = File.Record( "Parts", [&]( std::size_t&, xerr& ){}, [&]( std::size_t, xerr& Err )
+            {
+                   (Err = File.Field( "Name",      S.m_Name      ))
+                || (Err = File.Field( "Version",   S.m_Version   ))
+                || (Err = T3(         "Size",      S.m_Size      ))
+                || (Err = File.Field( "Triangles", S.m_Triangles ))
+                ;
+            }); Err ) return "the Parts record: " + Text( Err );
+        if( S.m_Version != 1 ) return std::format( "the Parts record: Version {} is not one this code reads (1)", S.m_Version );
+
+        if( auto Err = File.Record( "Param", [&]( std::size_t& C, xerr& ){ S.m_Params.resize( C ); }, [&]( std::size_t I, xerr& Err )
+            {
+                auto& P = S.m_Params[I];
+                   (Err = File.Field( "Name",  P.m_Name  ))
+                || (Err = File.Field( "Value", P.m_Value ))
+                || (Err = File.Field( "Min",   P.m_Min   ))
+                || (Err = File.Field( "Max",   P.m_Max   ))
+                || (Err = File.Field( "Help",  P.m_Help  ))
+                ;
+            }); Err ) return "the Param record: " + Text( Err );
+
+        if( File.getRecordName() == "Value" )
+        if( auto Err = File.Record( "Value", [&]( std::size_t& C, xerr& ){ S.m_Values.resize( C ); }, [&]( std::size_t I, xerr& Err )
+            {
+                   (Err = File.Field( "Name",    S.m_Values[I].m_Name    ))
+                || (Err = File.Field( "Formula", S.m_Values[I].m_Formula ))
+                ;
+            }); Err ) return "the Value record: " + Text( Err );
+
+        if( auto Err = File.Record( "Material", [&]( std::size_t& C, xerr& ){ S.m_Materials.resize( C ); }, [&]( std::size_t I, xerr& Err )
+            {
+                   (Err = File.Field( "Name", S.m_Materials[I].m_Name ))
+                || (Err = File.Field( "Path", S.m_Materials[I].m_Path ))
+                ;
+            }); Err ) return "the Material record: " + Text( Err );
+
+        if( File.getRecordName() == "Profile" )
+        if( auto Err = File.Record( "Profile", [&]( std::size_t& C, xerr& ){ S.m_Profiles.resize( C ); }, [&]( std::size_t I, xerr& Err )
+            {
+                   (Err = File.Field( "Name", S.m_Profiles[I].m_Name ))
+                || (Err = File.Field( "R",    S.m_Profiles[I].m_R    ))
+                || (Err = File.Field( "Y",    S.m_Profiles[I].m_Y    ))
+                ;
+            }); Err ) return "the Profile record: " + Text( Err );
+
+        if( File.getRecordName() == "Path" )
+        if( auto Err = File.Record( "Path", [&]( std::size_t& C, xerr& ){ S.m_Paths.resize( C ); }, [&]( std::size_t I, xerr& Err )
+            {
+                   (Err = File.Field( "Name",  S.m_Paths[I].m_Name  ))
+                || (Err = T3(         "Point", S.m_Paths[I].m_Point ))
+                ;
+            }); Err ) return "the Path record: " + Text( Err );
+
+        if( auto Err = File.Record( "Part", [&]( std::size_t& C, xerr& ){ S.m_Parts.resize( C ); }, [&]( std::size_t I, xerr& Err )
+            {
+                auto& P = S.m_Parts[I];
+                   (Err = File.Field( "Name",     P.m_Name     ))
+                || (Err = File.Field( "Shape",    P.m_Shape    ))
+                || (Err = T3(         "Size",     P.m_Size     ))
+                || (Err = T3(         "Pos",      P.m_Pos      ))
+                || (Err = T3(         "Rot",      P.m_Rot      ))
+                || (Err = File.Field( "Mirror",   P.m_Mirror   ))
+                || (Err = File.Field( "On",       P.m_On       ))
+                || (Err = File.Field( "Material", P.m_Material ))
+                ;
+            }); Err ) return "the Part record: " + Text( Err );
+
+        if( File.getRecordName() == "Arg" )
+        if( auto Err = File.Record( "Arg", [&]( std::size_t& C, xerr& ){ S.m_Args.resize( C ); }, [&]( std::size_t I, xerr& Err )
+            {
+                   (Err = File.Field( "Part",  S.m_Args[I].m_Part  ))
+                || (Err = File.Field( "Name",  S.m_Args[I].m_Name  ))
+                || (Err = File.Field( "Value", S.m_Args[I].m_Value ))
+                ;
+            }); Err ) return "the Arg record: " + Text( Err );
+
+        if( File.getRecordName() == "Repeat" )
+        if( auto Err = File.Record( "Repeat", [&]( std::size_t& C, xerr& ){ S.m_Repeats.resize( C ); }, [&]( std::size_t I, xerr& Err )
+            {
+                   (Err = File.Field( "Part",  S.m_Repeats[I].m_Part  ))
+                || (Err = File.Field( "Count", S.m_Repeats[I].m_Count ))
+                || (Err = T3(         "Step",  S.m_Repeats[I].m_Step  ))
+                || (Err = File.Field( "Turn",  S.m_Repeats[I].m_Turn  ))
+                ;
+            }); Err ) return "the Repeat record: " + Text( Err );
+        if( File.getRecordName() == "Group" )
+        if( auto Err = File.Record( "Group", [&]( std::size_t& C, xerr& ){ S.m_Groups.resize( C ); }, [&]( std::size_t I, xerr& Err )
+            {
+                   (Err = File.Field( "Name",  S.m_Groups[I].m_Name  ))
+                || (Err = File.Field( "Parts", S.m_Groups[I].m_Parts ))
+                || (Err = T3(         "Pos",   S.m_Groups[I].m_Pos   ))
+                || (Err = File.Field( "Count", S.m_Groups[I].m_Count ))
+                || (Err = T3(         "Step",  S.m_Groups[I].m_Step  ))
+                || (Err = File.Field( "Turn",  S.m_Groups[I].m_Turn  ));
+            }); Err ) return "the Group record: " + Text( Err );
+        return {};
+    }
+}
+#endif
+
+#ifdef XRAW3D_H
+namespace xparts
+{
+    // The finished model as an xraw3d geom: one mesh a solid, triangles, one normal and one UV a corner.
+    // UVs: each corner is laid flat along the axis its normal points along most, one texture repeat a metre,
+    // so a texture has the same scale on every model.
+    inline void Build( const source& S, const model& M, xraw3d::geom& G )
+    {
+        using geom = xraw3d::geom;
+        G.Kill();
+
+        G.m_MaterialInstance.resize( S.m_Materials.size() );
+        for( std::size_t i = 0; i < S.m_Materials.size(); ++i ) G.m_MaterialInstance[i].m_Name = S.m_Materials[i].m_Path.empty() ? S.m_Materials[i].m_Name : S.m_Materials[i].m_Path;
+
+        G.m_Mesh.resize( M.m_Solids.size() );
+        for( std::size_t iSolid = 0; iSolid < M.m_Solids.size(); ++iSolid )
+        {
+            const auto& So = M.m_Solids[iSolid];
+            G.m_Mesh[iSolid].m_Name      = So.m_Name;
+            G.m_Mesh[iSolid].m_ScenePath = S.m_Name + "/" + So.m_Name;
+            G.m_Mesh[iSolid].m_nBones    = 0;
+
+            const auto Base = std::int32_t( G.m_Vertex.size() );
+            for( auto& Co : So.m_Corners )
+            {
+                geom::vertex Vx;
+                std::memset( static_cast<void*>(&Vx), 0, sizeof(Vx) );
+                Vx.m_Position        = xmath::fvec3( Co.m_Pos[0], Co.m_Pos[1], Co.m_Pos[2] );
+                Vx.m_nNormals        = 1;
+                Vx.m_BTN[0].m_Normal = xmath::fvec3( Co.m_Normal[0], Co.m_Normal[1], Co.m_Normal[2] );
+                Vx.m_nUVs            = 1;
+                const float ax = std::abs( Co.m_Normal[0] ), ay = std::abs( Co.m_Normal[1] ), az = std::abs( Co.m_Normal[2] );
+                if( ay >= ax && ay >= az ) Vx.m_UV[0] = xmath::fvec2( Co.m_Pos[0], Co.m_Pos[2] );
+                else if( ax >= az )        Vx.m_UV[0] = xmath::fvec2( Co.m_Pos[2], Co.m_Pos[1] );
+                else                       Vx.m_UV[0] = xmath::fvec2( Co.m_Pos[0], Co.m_Pos[1] );
+                G.m_Vertex.push_back( Vx );
+            }
+            for( auto& T : So.m_Triangles )
+            {
+                geom::facet F;
+                std::memset( static_cast<void*>(&F), 0, sizeof(F) );
+                F.m_iMesh = int(iSolid); F.m_nVertices = 3; F.m_iMaterialInstance = So.m_iMaterial;
+                for( int k = 0; k < 3; ++k ) F.m_iVertex[k] = Base + T[k];
+                const auto& A = So.m_Corners[T[0]].m_Pos;
+                const auto  N = details::Norm( details::Cross( details::Sub( So.m_Corners[T[1]].m_Pos, A ), details::Sub( So.m_Corners[T[2]].m_Pos, A ) ) );
+                F.m_Plane.m_Normal = xmath::fvec3( N[0], N[1], N[2] );
+                F.m_Plane.m_D      = -details::Dot( N, A );
+                G.m_Facet.push_back( F );
+            }
+        }
+    }
+}
+#endif
+#endif
