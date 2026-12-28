@@ -199,6 +199,22 @@ namespace xgeom_static
     };
     XPROPERTY_REG(parts_param)
 
+    // A material of a parts file that names one of the project's own material instances (the file's Material record, Path column):
+    // the name the editor last put on the model's slot for it. The slot follows the file when the file names another one; a
+    // material picked by hand on the slot stays until then.
+    struct parts_material
+    {
+        std::string                 m_Name;
+        std::string                 m_Path;
+
+        XPROPERTY_DEF
+        ( "parts_material", parts_material
+        , obj_member<"Name", &parts_material::m_Name, member_help<"The material's name in the parts file">>
+        , obj_member<"Path", &parts_material::m_Path, member_help<"The name of the project's material instance the parts file asked for, as it was last put on the slot">>
+        )
+    };
+    XPROPERTY_REG(parts_material)
+
     // A material of the source file, addressed by its name ("MaterialDetailsList[G:key]/...", key = NameKey(name), xproperty::keyed_vector): the instance
     // assigned to it stays with it when the source file adds, removes or reorders its materials
     struct material_details
@@ -659,6 +675,7 @@ namespace xgeom_static
         hard_surface                                m_HardSurface           = {};
         checks                                      m_Checks                = {};
         std::vector<parts_param>                    m_PartsParams           = {};       // a parts file's parameters that differ from the file (the sliders)
+        std::vector<parts_material>                 m_PartsMaterials        = {};       // a parts file's materials that name a material instance of the project, as last put on their slots
         xmaterial_instance::import::settings        m_ImportMaterials       = {};
 
         XPROPERTY_VDEF
@@ -692,6 +709,7 @@ namespace xgeom_static
             >>
             , obj_member<"HardSurface",         &descriptor::m_HardSurface, member_ui_open<true>, member_help<"Shading for hard-surface models (machines, props): weighted normals">>
             , obj_member<"PartsParameters",     &descriptor::m_PartsParams, member_flags<flags::DONT_SHOW>, member_help<"For a parts file (.xparts): the parameters set to something else than the file's own value. Edited with the sliders above the list">>
+            , obj_member<"PartsMaterials",      &descriptor::m_PartsMaterials, member_flags<flags::DONT_SHOW>, member_help<"For a parts file (.xparts): the materials that name a material instance of the project, as the editor last put them on the slots">>
             , obj_member<"Checks",              &descriptor::m_Checks, member_help<"Size and triangle budget the compile checks (warnings in the compile log; every compile logs a STATS line)">>
             , obj_member<"GI",                  &descriptor::m_GI, member_ui_open<true>, member_help<"The surfel GI of this geometry: baked here, read by xLIONRender's renderer">>
             , obj_member<"Deleted List",       &descriptor::m_DeleteEntryList,                                     member_help<"List of nodes and meshes marked for deletion; these will not be included in the compiled geometry">>

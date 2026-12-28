@@ -37,6 +37,8 @@ namespace xgeom_static_editor
         std::string                     m_AskedSig;             // those a compile was last asked for by Follow (asked once: a failed compile is not asked again)
         bool                            m_bHeld     = false;    // a hand is on a slider
         int                             m_LiveSerial = 0;       // counts the times m_Live was worked out
+        bool                            m_bMaterialsDue = false;    // the file was read: its materials are put on the slots once (ApplyMaterials)
+        std::vector<std::string>        m_MaterialNotes;        // what could not be done about a material the file names, in words
 
         // The quick picture, kept until the view or the model changes
         struct picture
@@ -62,7 +64,7 @@ namespace xgeom_static_editor
             std::error_code Ec;
             const auto Time = std::filesystem::last_write_time(FullPath, Ec);
             if (m_bLoaded && FullPath == m_Path && Time == m_Time) return;
-            m_Path = FullPath; m_Time = Time; m_bLoaded = true; m_bLive = false; m_bSigKnown = false;
+            m_Path = FullPath; m_Time = Time; m_bLoaded = true; m_bLive = false; m_bSigKnown = false; m_bMaterialsDue = true;
             m_Source = {};
             m_Why    = Ec ? std::string("the file is not there") : xparts::Load(m_Source, FullPath);
             if (!m_Why.empty()) m_Source = {};
@@ -94,6 +96,7 @@ namespace xgeom_static_editor
         {
             std::string Out = "|";       // never empty: an empty m_PendingSig or m_AskedSig means "none", also when every value is the file's own
             for (auto& P : m_Source.m_Params) if (IsChanged(Desc, P)) Out += std::format("{}={};", P.m_Name, ValueOf(Desc, P));
+            for (auto& M : Desc.m_PartsMaterials) Out += std::format("{}@{};", M.m_Name, M.m_Path);      // a material put on a slot is a change of the model too
             return Out;
         }
 
@@ -121,6 +124,69 @@ namespace xgeom_static_editor
         }
         void OnCompileStarted(const xgeom_static::descriptor& Desc) noexcept { m_PendingSig = Sig(Desc); }
         void OnCompiled() noexcept { m_CompiledSig = m_PendingSig; m_bSigKnown = true; m_AskedSig.clear(); }
+
+        // A material of the file with a Path names one of the project's own material instances by its name: the model's slot for it takes
+        // that instance. Find(Name, Out) -> how many of the project's material instances have that name (Out: the one, when it is one).
+        // Done once after the file is read. The file's word wins when it changes; a material picked by hand on the slot stays otherwise.
+        // -> true when the descriptor changed.
+        template<typename T_FIND>
+        bool ApplyMaterials(xgeom_static::descriptor& Desc, T_FIND&& Find) noexcept
+        {
+            if (!m_bMaterialsDue) return false;
+            m_bMaterialsDue = false;
+            m_MaterialNotes.clear();
+            if (!m_Why.empty()) return false;
+            bool bChanged = false;
+            auto Applied = [&](const std::string& Name) { return std::find_if(Desc.m_PartsMaterials.begin(), Desc.m_PartsMaterials.end(), [&](auto& E) { return E.m_Name == Name; }); };
+            auto Slot    = [&](const std::string& Name) -> xrsc::material_instance_ref&
+            {
+                int i = Desc.findMaterial(Name);
+                if (i == -1)        // before the first compile the model has no slots yet: this one is made as the compile's merge makes it
+                {
+                    Desc.m_MaterialDetailsList.emplace_back(xgeom_static::material_details{ .m_Key = xgeom_static::material_details::NameKey(Name), .m_Name = Name });
+                    Desc.m_MaterialInstRefList.resize(Desc.m_MaterialDetailsList.size());
+                    i = static_cast<int>(Desc.m_MaterialDetailsList.size()) - 1;
+                }
+                if (Desc.m_MaterialInstRefList.size() < Desc.m_MaterialDetailsList.size()) Desc.m_MaterialInstRefList.resize(Desc.m_MaterialDetailsList.size());
+                return Desc.m_MaterialInstRefList[static_cast<std::size_t>(i)];
+            };
+
+            for (auto& M : m_Source.m_Materials)
+            {
+                auto It = Applied(M.m_Name);
+                if (M.m_Path.empty())
+                {
+                    if (It == Desc.m_PartsMaterials.end()) continue;
+                    Slot(M.m_Name) = {};                                // the file no longer asks: the slot is free again (the import fills it)
+                    Desc.m_PartsMaterials.erase(It); bChanged = true;
+                    continue;
+                }
+                if (It != Desc.m_PartsMaterials.end() && It->m_Path == M.m_Path) continue;       // already done for this name; what is on the slot now stays
+                xrsc::material_instance_ref Ref;
+                const int n = Find(M.m_Path, Ref);
+                if (n == 1)
+                {
+                    Slot(M.m_Name) = Ref;
+                    if (It != Desc.m_PartsMaterials.end()) It->m_Path = M.m_Path; else Desc.m_PartsMaterials.push_back({ M.m_Name, M.m_Path });
+                    bChanged = true;
+                }
+                else if (n == 0) m_MaterialNotes.push_back(std::format("material '{}': the project has no material instance named '{}' in its folders (its Finish colour is used)", M.m_Name, M.m_Path));
+                else             m_MaterialNotes.push_back(std::format("material '{}': {} material instances of the project are named '{}'; give one a name of its own (its Finish colour is used)", M.m_Name, n, M.m_Path));
+            }
+            for (std::size_t i = 0; i < Desc.m_PartsMaterials.size(); )         // a material the file no longer has
+            {
+                const auto& Name = Desc.m_PartsMaterials[i].m_Name;
+                if (std::any_of(m_Source.m_Materials.begin(), m_Source.m_Materials.end(), [&](auto& M) { return M.m_Name == Name; })) { ++i; continue; }
+                Desc.m_PartsMaterials.erase(Desc.m_PartsMaterials.begin() + static_cast<std::ptrdiff_t>(i)); bChanged = true;
+            }
+            return bChanged;
+        }
+
+        // The lines about materials, under the sliders
+        void DrawMaterialNotes() const noexcept
+        {
+            for (auto& N : m_MaterialNotes) ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", N.c_str());
+        }
 
         void Evaluate(const xgeom_static::descriptor& Desc) noexcept
         {

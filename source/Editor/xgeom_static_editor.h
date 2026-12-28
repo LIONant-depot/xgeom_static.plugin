@@ -296,7 +296,9 @@ namespace xgeom_static_editor
                 Desc.m_AllMeshesDetails.m_Name = m_Parts.m_Source.m_Name;
                 m_Document.m_bDirty = true;
             }
+            if (m_Parts.ApplyMaterials(Desc, &FindProjectMaterial)) { m_Document.m_bDirty = true; (void)m_Undo.Query("Compile"); }     // the model is made again with the material the file names
             const auto Change = m_Parts.Draw(Desc, [this] { return m_Document.Snapshot(); });
+            m_Parts.DrawMaterialNotes();
             m_Parts.Follow(Desc);
             if (Change == parts_panel::change::none)
             {
@@ -314,6 +316,27 @@ namespace xgeom_static_editor
             xeditor::LogConsole(Line, xeditor::log_source::User);
             if (auto Err = m_Undo.Execute(Line); !Err.empty()) xeditor::NotifyToast(std::format("edit failed: {}", Err));
         }       // the compile starts on the next frame (WantsCompile), as it does after an undo
+
+        // How many of the project's own material instances have this name (the generated ones of a model are not the project's own, and
+        // neither is one in the trash: the same rule as the picker of a material slot). Out: the one, when it is one.
+        static int FindProjectMaterial(const std::string& Name, xrsc::material_instance_ref& Out) noexcept
+        {
+            int n = 0;
+            for (auto& L : xresource_editor::g_LibMgr.m_mLibraryDB)
+            {
+                L.second->m_InfoByTypeDataBase.FindAsReadOnly(xrsc::material_instance_type_guid_v, [&](const std::unique_ptr<xresource_editor::library_db::info_db>& InfoDB)
+                {
+                    for (auto& I : InfoDB->m_InfoDataBase)
+                    {
+                        const auto& Info = I.second.m_Info;
+                        if (Info.m_Name != Name || xresource_editor::library_db::IsVirtual(I.second)) continue;
+                        if (!Info.m_RscLinks.empty() && Info.m_RscLinks[0] == xresource_editor::folder::trash_guid_v) continue;
+                        if (++n == 1) Out.m_Instance = I.first;
+                    }
+                });
+            }
+            return n;
+        }
 
         // The import part of the descriptor (xmaterial_instance_import_editor.h)
         static xmaterial_instance::import::editor::slots GetImportSlots(xresource_pipeline::descriptor::base& Base) noexcept

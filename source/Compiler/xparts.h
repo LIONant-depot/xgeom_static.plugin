@@ -947,7 +947,7 @@ namespace xparts
         G.Kill();
 
         G.m_MaterialInstance.resize( S.m_Materials.size() );
-        for( std::size_t i = 0; i < S.m_Materials.size(); ++i ) G.m_MaterialInstance[i].m_Name = S.m_Materials[i].m_Path.empty() ? S.m_Materials[i].m_Name : S.m_Materials[i].m_Path;
+        for( std::size_t i = 0; i < S.m_Materials.size(); ++i ) G.m_MaterialInstance[i].m_Name = S.m_Materials[i].m_Name;     // the file's own short name, whatever Path says: the model's slot is found by it, and Path only says which material goes on that slot
         for( auto& F : S.m_Finishes ) for( std::size_t i = 0; i < S.m_Materials.size(); ++i ) if( S.m_Materials[i].m_Name == F.m_Material )
         {
             // the same names and forms the model importer gives a material's constants, so the material import makes the instance from them
@@ -966,29 +966,37 @@ namespace xparts
             G.m_Mesh[iSolid].m_ScenePath = S.m_Name + "/" + So.m_Name;
             G.m_Mesh[iSolid].m_nBones    = 0;
 
-            const auto Base = std::int32_t( G.m_Vertex.size() );
-            for( auto& Co : So.m_Corners )
+            // Texture coordinates are the position in metres, seen flat from the side the TRIANGLE faces (X, Y or Z): a texture keeps
+            // its size whatever the part's size. The side is the triangle's, not the corner's: on a round part two corners of one
+            // triangle can face different sides, and a triangle mapped from two sides at once smears the texture. So a corner that
+            // triangles of two sides share becomes two vertices.
+            std::vector<std::array<std::int32_t, 3>> Made( So.m_Corners.size(), std::array<std::int32_t, 3>{ -1, -1, -1 } );
+            auto Vertex = [&]( int iCorner, int Side ) -> std::int32_t
             {
+                auto& Slot = Made[std::size_t( iCorner )][std::size_t( Side )];
+                if( Slot >= 0 ) return Slot;
+                const auto& Co = So.m_Corners[std::size_t( iCorner )];
                 geom::vertex Vx;
                 std::memset( static_cast<void*>(&Vx), 0, sizeof(Vx) );
                 Vx.m_Position        = xmath::fvec3( Co.m_Pos[0], Co.m_Pos[1], Co.m_Pos[2] );
                 Vx.m_nNormals        = 1;
                 Vx.m_BTN[0].m_Normal = xmath::fvec3( Co.m_Normal[0], Co.m_Normal[1], Co.m_Normal[2] );
                 Vx.m_nUVs            = 1;
-                const float ax = std::abs( Co.m_Normal[0] ), ay = std::abs( Co.m_Normal[1] ), az = std::abs( Co.m_Normal[2] );
-                if( ay >= ax && ay >= az ) Vx.m_UV[0] = xmath::fvec2( Co.m_Pos[0], Co.m_Pos[2] );
-                else if( ax >= az )        Vx.m_UV[0] = xmath::fvec2( Co.m_Pos[2], Co.m_Pos[1] );
-                else                       Vx.m_UV[0] = xmath::fvec2( Co.m_Pos[0], Co.m_Pos[1] );
+                Vx.m_UV[0]           = Side == 1 ? xmath::fvec2( Co.m_Pos[0], Co.m_Pos[2] ) : Side == 0 ? xmath::fvec2( Co.m_Pos[2], Co.m_Pos[1] ) : xmath::fvec2( Co.m_Pos[0], Co.m_Pos[1] );
+                Slot = std::int32_t( G.m_Vertex.size() );
                 G.m_Vertex.push_back( Vx );
-            }
+                return Slot;
+            };
             for( auto& T : So.m_Triangles )
             {
                 geom::facet F;
                 std::memset( static_cast<void*>(&F), 0, sizeof(F) );
                 F.m_iMesh = int(iSolid); F.m_nVertices = 3; F.m_iMaterialInstance = So.m_iMaterial;
-                for( int k = 0; k < 3; ++k ) F.m_iVertex[k] = Base + T[k];
                 const auto& A = So.m_Corners[T[0]].m_Pos;
                 const auto  N = details::Norm( details::Cross( details::Sub( So.m_Corners[T[1]].m_Pos, A ), details::Sub( So.m_Corners[T[2]].m_Pos, A ) ) );
+                const float ax = std::abs( N[0] ), ay = std::abs( N[1] ), az = std::abs( N[2] );
+                const int   Side = ( ay >= ax && ay >= az ) ? 1 : ( ax >= az ? 0 : 2 );
+                for( int k = 0; k < 3; ++k ) F.m_iVertex[k] = Vertex( int( T[k] ), Side );
                 F.m_Plane.m_Normal = xmath::fvec3( N[0], N[1], N[2] );
                 F.m_Plane.m_D      = -details::Dot( N, A );
                 G.m_Facet.push_back( F );
