@@ -149,6 +149,40 @@ namespace xgeom_static_editor
     //--------------------------------------------------------------------------------------------
     // The editor
     //--------------------------------------------------------------------------------------------
+    // SetPartsParameter: a parameter of a parts file (.xparts) for this model, what a slider does when it is let go. "-Value file" forgets
+    // the value: the file's own is used again. The name is not checked against the file here (the compiler warns about one it does not know).
+    struct parts_param_cmd : xundo::command_base
+    {
+        xeditor::descriptor_document&   m_Doc;
+        parts_param_cmd(xundo::system& System, xeditor::descriptor_document& Doc) noexcept : command_base(System, "SetPartsParameter", nullptr), m_Doc(Doc) { RegisterArguments(); }
+        const char* getCommandHelp() const noexcept override { return "Sets a parameter of the model's parts file (undoable). Usage: SetPartsParameter -Name text -Value number, or -Value file for the file's own value"; }
+        void RegisterArguments() noexcept override
+        {
+            m_hName  = m_Parser.addOption("Name",  "The parameter's name in the parts file", true, 1);
+            m_hValue = m_Parser.addOption("Value", "A number, or file",                      true, 1);
+        }
+        std::string Redo() noexcept override
+        {
+            std::string Name, Value;
+            if (!xeditor::cmd_util::GetArg(m_Parser, m_hName, Name) || !xeditor::cmd_util::GetArg(m_Parser, m_hValue, Value) || Name.empty()) return "SetPartsParameter: bad arguments";
+            if (!m_Doc.m_pDescriptor) return "SetPartsParameter: nothing loaded";
+            auto& List = static_cast<xgeom_static::descriptor&>(*m_Doc.m_pDescriptor).m_PartsParams;
+            auto  It   = std::find_if(List.begin(), List.end(), [&](auto& E) { return E.m_Name == Name; });
+            if (Value == "file") { if (It != List.end()) List.erase(It); }
+            else
+            {
+                float V = 0;
+                if (auto [p, Ec] = std::from_chars(Value.data(), Value.data() + Value.size(), V); Ec != std::errc{} || p != Value.data() + Value.size()) return std::format("SetPartsParameter: '{}' is not a number", Value);
+                if (It != List.end()) It->m_Value = V; else List.push_back({ Name, V });
+            }
+            m_Doc.m_bDirty = true;
+            return {};
+        }
+        void BackupCurrenState(xundo::undo_file& File) noexcept override { xeditor::WriteString(File, m_Doc.Snapshot()); }
+        void Undo(xundo::undo_file& File) noexcept override               { m_Doc.Restore(xeditor::ReadString(File)); }
+        xcmdline::parser::handle m_hName, m_hValue;
+    };
+
     // The Static Geom editor's own actions (Preview/...): keys that act on its 3D preview.
     struct session;
     struct geom_static_actions
@@ -244,12 +278,13 @@ namespace xgeom_static_editor
 
         ~session() noexcept override { xresource::g_Mgr.ReleaseRef(m_GeomRef); }
 
-        void OnCompiled() noexcept override { m_Parts.m_bLive = false; ReloadResource(); }
-        void OnCompileFailed() noexcept override { m_Parts.m_bLive = false; }
+        void OnCompileStarted() noexcept override { if (m_Document.m_pDescriptor) m_Parts.OnCompileStarted(static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor)); }
+        void OnCompiled() noexcept override { m_Parts.OnCompiled(); ReloadResource(); }
 
         // A parts file's parameters as sliders, above the descriptor. Moving one shows the new model at once (the parts library works it
         // out, drawn flat over the preview); letting go makes the edit one undo step and starts the compile that replaces the picture.
-        parts_panel m_Parts;
+        parts_panel     m_Parts;
+        parts_param_cmd m_SetPartsParam{ m_Undo, m_Document };
         void DrawPartsParameters() noexcept
         {
             if (!m_Document.m_pDescriptor) return;
@@ -257,14 +292,20 @@ namespace xgeom_static_editor
             if (!parts_panel::IsParts(Desc.m_ImportAsset)) { m_Parts.m_bLive = false; return; }
             m_Parts.Sync(std::format(L"{}/{}", xresource_editor::g_LibMgr.m_ProjectPath, Desc.m_ImportAsset));
             const auto Change = m_Parts.Draw(Desc, [this] { return m_Document.Snapshot(); });
+            m_Parts.Follow(Desc);
             if (Change == parts_panel::change::none) return;
             m_Document.m_bDirty = true;
             if (Change != parts_panel::change::let_go) return;
-            const std::string After = m_Document.Snapshot();
-            if (After == m_Parts.m_Before) { m_Parts.m_bLive = false; return; }
-            if (auto Err = m_Undo.Execute(std::format("SnapshotEdit -Label {} -Before {} -After {}", xeditor::Quote("Parts parameter"), xeditor::Quote(m_Parts.m_Before), xeditor::Quote(After))); !Err.empty())
-                xeditor::NotifyToast(std::format("edit failed: {}", Err));
-            if (m_Parts.m_Live.m_Errors.empty()) (void)m_Undo.Query("Compile");      // a model the checks refuse is not sent to the compiler: its lines say why
+
+            // The release becomes the command a person or a test could have typed: the descriptor goes back to where the drag began, the
+            // command sets the value from there, so its undo is the state before the drag (Desc is not valid past the Restore)
+            const bool bGood = m_Parts.m_Live.m_Errors.empty() || !m_Parts.m_bLive;
+            if (!m_Parts.m_Before.empty()) m_Document.Restore(m_Parts.m_Before);
+            const std::string Line = m_Parts.m_bEditToFile ? std::format("SetPartsParameter -Name {} -Value file", xeditor::Quote(m_Parts.m_EditName))
+                                                           : std::format("SetPartsParameter -Name {} -Value {}", xeditor::Quote(m_Parts.m_EditName), m_Parts.m_EditValue);
+            xeditor::LogConsole(Line, xeditor::log_source::User);
+            if (auto Err = m_Undo.Execute(Line); !Err.empty()) { xeditor::NotifyToast(std::format("edit failed: {}", Err)); return; }
+            if (bGood) (void)m_Undo.Query("Compile");      // a model the checks refuse is not sent to the compiler: its lines say why
         }
 
         // The import part of the descriptor (xmaterial_instance_import_editor.h)

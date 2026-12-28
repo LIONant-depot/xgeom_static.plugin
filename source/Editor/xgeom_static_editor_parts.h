@@ -24,6 +24,13 @@ namespace xgeom_static_editor
         xparts::model                   m_Live;                 // the model as the sliders stand now
         bool                            m_bLive    = false;     // drawn over the preview until the compile lands
         std::string                     m_Before;               // the descriptor when the drag began (for the undo)
+        std::string                     m_EditName;             // the parameter the hand is on, and where it was left
+        float                           m_EditValue = 0;
+        bool                            m_bEditToFile = false;  // left at the file's own value: the descriptor forgets it
+        std::string                     m_CompiledSig;          // the parameter values the compiled model was made with
+        std::string                     m_PendingSig;           // those of the compile that is running
+        std::string                     m_LiveSig;              // those m_Live was worked out for
+        bool                            m_bSigKnown = false;
 
         static bool IsParts(const std::wstring& Asset) noexcept
         {
@@ -38,7 +45,7 @@ namespace xgeom_static_editor
             std::error_code Ec;
             const auto Time = std::filesystem::last_write_time(FullPath, Ec);
             if (m_bLoaded && FullPath == m_Path && Time == m_Time) return;
-            m_Path = FullPath; m_Time = Time; m_bLoaded = true; m_bLive = false;
+            m_Path = FullPath; m_Time = Time; m_bLoaded = true; m_bLive = false; m_bSigKnown = false;
             m_Source = {};
             m_Why    = Ec ? std::string("the file is not there") : xparts::Load(m_Source, FullPath);
             if (!m_Why.empty()) m_Source = {};
@@ -64,6 +71,28 @@ namespace xgeom_static_editor
             if (It != Desc.m_PartsParams.end()) It->m_Value = V;
             else                                Desc.m_PartsParams.push_back({ P.m_Name, V });
         }
+
+        // The descriptor's parameter values as one text: two models are the same when theirs are
+        std::string Sig(const xgeom_static::descriptor& Desc) const noexcept
+        {
+            std::string Out;
+            for (auto& P : m_Source.m_Params) if (IsChanged(Desc, P)) Out += std::format("{}={};", P.m_Name, ValueOf(Desc, P));
+            return Out;
+        }
+
+        // The flat picture shows whenever the sliders say something else than the compiled model: while one moves, until its compile
+        // lands, and after an undo (which puts the value back but compiles nothing)
+        void Follow(const xgeom_static::descriptor& Desc) noexcept
+        {
+            if (!m_Why.empty()) { m_bLive = false; return; }
+            const auto Now = Sig(Desc);
+            if (!m_bSigKnown) { m_CompiledSig = Now; m_bSigKnown = true; }      // on opening: the compiled model is taken to be the descriptor's
+            if (Now == m_CompiledSig) { m_bLive = false; return; }
+            if (!m_bLive || Now != m_LiveSig) { Evaluate(Desc); m_LiveSig = Now; }
+            m_bLive = true;
+        }
+        void OnCompileStarted(const xgeom_static::descriptor& Desc) noexcept { m_PendingSig = Sig(Desc); }
+        void OnCompiled() noexcept { m_CompiledSig = m_PendingSig; m_bSigKnown = true; }
 
         void Evaluate(const xgeom_static::descriptor& Desc) noexcept
         {
@@ -103,11 +132,10 @@ namespace xgeom_static_editor
                 if (bMoved)
                 {
                     Set(Desc, P, V);
-                    Evaluate(Desc);
-                    m_bLive = true;
+                    m_EditName = P.m_Name; m_EditValue = V; m_bEditToFile = V == P.m_Value;
                     Result  = change::moved;
                 }
-                if (ImGui::IsItemDeactivatedAfterEdit()) Result = change::let_go;
+                if (ImGui::IsItemDeactivatedAfterEdit()) { m_EditName = P.m_Name; m_EditValue = ValueOf(Desc, P); m_bEditToFile = !IsChanged(Desc, P); Result = change::let_go; }
 
                 ImGui::SameLine();
                 ImGui::BeginDisabled(!bChanged);
@@ -115,8 +143,7 @@ namespace xgeom_static_editor
                 {
                     m_Before = Snapshot();
                     Set(Desc, P, P.m_Value);
-                    Evaluate(Desc);
-                    m_bLive = true;
+                    m_EditName = P.m_Name; m_EditValue = P.m_Value; m_bEditToFile = true;
                     Result  = change::let_go;
                 }
                 ImGui::EndDisabled();
