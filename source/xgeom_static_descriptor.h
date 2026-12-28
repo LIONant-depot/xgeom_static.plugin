@@ -12,7 +12,7 @@ namespace xgeom_static
     // While this should be just a type... it also happens to be an instance... the instance of the static_geom_plugin
     // So while generating the type guid we must treat it as an instance.
     inline static constexpr auto    resource_type_guid_v = xresource::type_guid(xresource::guid_generator::Instance64FromString("GeomStatic"));
-    static constexpr wchar_t        mesh_filter_v[] = L"Mesh\0 *.fbx; *.obj; *.blend; *.gltf; *.glb; *.xparts\0Any Thing\0 *.*\0";
+    static constexpr wchar_t        mesh_filter_v[] = L"Mesh\0 *.fbx; *.obj; *.blend; *.gltf; *.glb; *.xparts; *.xraw\0Any Thing\0 *.*\0";
 
     static constexpr auto gi_mode_v = std::array
     { xproperty::settings::enum_item("OFF",                 gi_mode::OFF,                "No GI: no surfels are baked, the mesh is lit by the probes and the sky only.")
@@ -183,6 +183,21 @@ namespace xgeom_static
         )
     };
     XPROPERTY_REG(delete_entry)
+
+    // A parameter of a parts file (.xparts) set to something else than the file's own value: what the editor's sliders save.
+    // Only the changed ones are kept, by name; a name the file no longer has is skipped by the compiler with a warning.
+    struct parts_param
+    {
+        std::string                 m_Name;
+        float                       m_Value     = 0;
+
+        XPROPERTY_DEF
+        ( "parts_param", parts_param
+        , obj_member<"Name",  &parts_param::m_Name,  member_help<"The parameter's name in the parts file">>
+        , obj_member<"Value", &parts_param::m_Value, member_help<"Its value for this model (the file's own value is used when it is not listed)">>
+        )
+    };
+    XPROPERTY_REG(parts_param)
 
     // A material of the source file, addressed by its name ("MaterialDetailsList[G:key]/...", key = NameKey(name), xproperty::keyed_vector): the instance
     // assigned to it stays with it when the source file adds, removes or reorders its materials
@@ -643,6 +658,7 @@ namespace xgeom_static
         gi_settings                                 m_GI                    = {};
         hard_surface                                m_HardSurface           = {};
         checks                                      m_Checks                = {};
+        std::vector<parts_param>                    m_PartsParams           = {};       // a parts file's parameters that differ from the file (the sliders)
         xmaterial_instance::import::settings        m_ImportMaterials       = {};
 
         XPROPERTY_VDEF
@@ -675,6 +691,7 @@ namespace xgeom_static
             , member_help<"Meshes that are not in any group; these will be imported individually with their original hierarchy preserved"
             >>
             , obj_member<"HardSurface",         &descriptor::m_HardSurface, member_ui_open<true>, member_help<"Shading for hard-surface models (machines, props): weighted normals">>
+            , obj_member<"PartsParameters",     &descriptor::m_PartsParams, member_flags<flags::DONT_SHOW>, member_help<"For a parts file (.xparts): the parameters set to something else than the file's own value. Edited with the sliders above the list">>
             , obj_member<"Checks",              &descriptor::m_Checks, member_help<"Size and triangle budget the compile checks (warnings in the compile log; every compile logs a STATS line)">>
             , obj_member<"GI",                  &descriptor::m_GI, member_ui_open<true>, member_help<"The surfel GI of this geometry: baked here, read by xLIONRender's renderer">>
             , obj_member<"Deleted List",       &descriptor::m_DeleteEntryList,                                     member_help<"List of nodes and meshes marked for deletion; these will not be included in the compiled geometry">>

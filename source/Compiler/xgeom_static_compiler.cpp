@@ -115,6 +115,27 @@ namespace xgeom_static_compiler
         xerr LoadRaw( const std::wstring_view Path )
         {
             // A model written as a list of parts: no importer. The file is checked first, and every thing to correct goes to the log.
+            // A raw model in xRaw's own text file (.xraw): what a tool or a person wrote with xraw3d::geom::Serialize. Taken as it is, in meters
+            if ( std::filesystem::path(Path).extension() == L".xraw" )
+            {
+                try { m_RawGeom.Serialize(true, std::wstring(Path), xtextfile::file_type::TEXT); }
+                catch ( const std::exception& E )
+                {
+                    LogMessage(xresource_pipeline::msg_type::ERROR, std::format("Could not read the xRaw file {}: {}", xstrtool::To(std::wstring(Path)), E.what()));
+                    return xerr::create_f<state, "Failed to read the xRaw file">();
+                }
+                if ( m_RawGeom.m_Mesh.empty() || m_RawGeom.m_Facet.empty() )
+                {
+                    LogMessage(xresource_pipeline::msg_type::ERROR, std::format("The xRaw file {} has no mesh or no faces", xstrtool::To(std::wstring(Path))));
+                    return xerr::create_f<state, "The xRaw file is empty">();
+                }
+                m_RootNode = {};
+                m_RootNode.m_Name = xstrtool::To(std::filesystem::path(Path).stem().wstring());
+                for ( std::size_t i = 0; i < m_RawGeom.m_Mesh.size(); ++i ) m_RootNode.m_MeshList.push_back(static_cast<int>(i));
+                m_Units = { 1.0f, true, "an xRaw file is in meters" };
+                return {};
+            }
+
             if ( std::filesystem::path(Path).extension() == L".xparts" )
             {
                 xparts::source Source;
@@ -123,7 +144,13 @@ namespace xgeom_static_compiler
                     LogMessage(xresource_pipeline::msg_type::ERROR, std::format("Could not read the parts file {}: {}", xstrtool::To(std::wstring(Path)), Why));
                     return xerr::create_f<state, "Failed to read the parts file">();
                 }
-                const auto Model = xparts::Evaluate(Source);
+                std::map<std::string, float> Sliders;       // the descriptor's values laid over the file's (the editor's sliders)
+                for ( auto& P : m_Descriptor.m_PartsParams )
+                {
+                    if ( std::any_of(Source.m_Params.begin(), Source.m_Params.end(), [&](auto& F){ return F.m_Name == P.m_Name; }) ) Sliders[P.m_Name] = P.m_Value;
+                    else LogMessage(xresource_pipeline::msg_type::WARNING, std::format("The descriptor sets the parameter '{}' but the parts file has none of that name: skipped", P.m_Name));
+                }
+                const auto Model = xparts::Evaluate(Source, Sliders);
                 if ( not Model.m_Errors.empty() )
                 {
                     for ( auto& E : Model.m_Errors ) LogMessage(xresource_pipeline::msg_type::ERROR, std::format("{}: {}", Source.m_Name, E));

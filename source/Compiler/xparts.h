@@ -42,6 +42,7 @@ namespace xparts
     struct param    { std::string m_Name; float m_Value = 0, m_Min = 0, m_Max = 0; std::string m_Help; };
     struct value    { std::string m_Name, m_Formula; };
     struct material { std::string m_Name; std::string m_Path; };
+    struct finish   { std::string m_Material; float m_R = 1, m_G = 1, m_B = 1, m_Rough = 0.6f, m_Metal = 0; };     // how a material looks: its colour (as picked on a screen, 0 to 1), how rough, how much metal
     struct profile_point { std::string m_Name, m_R, m_Y; };
     struct path_point    { std::string m_Name; text3 m_Point; };
     struct part
@@ -62,6 +63,7 @@ namespace xparts
         std::vector<param>          m_Params;
         std::vector<value>          m_Values;
         std::vector<material>       m_Materials;
+        std::vector<finish>         m_Finishes;
         std::vector<profile_point>  m_Profiles;
         std::vector<path_point>     m_Paths;
         std::vector<part>           m_Parts;
@@ -437,6 +439,14 @@ namespace xparts
         };
 
         // Args, repeats, profiles and paths must name things that exist
+        for( std::size_t i = 0; i < S.m_Finishes.size(); ++i )
+        {
+            auto& F = S.m_Finishes[i];
+            if( !std::any_of( S.m_Materials.begin(), S.m_Materials.end(), [&]( auto& Mt ){ return Mt.m_Name == F.m_Material; } ) ) Bad( std::format( "Finish: '{}' is not a material of the Material record", F.m_Material ) );
+            for( std::size_t j = 0; j < i; ++j ) if( S.m_Finishes[j].m_Material == F.m_Material ) Bad( std::format( "Finish: the material '{}' has two finishes", F.m_Material ) );
+            for( float v : { F.m_R, F.m_G, F.m_B, F.m_Rough, F.m_Metal } ) if( !( v >= 0.0f && v <= 1.0f ) ) { Bad( std::format( "Finish of '{}': {} is outside 0 to 1 (colour, Rough and Metal all go from 0 to 1)", F.m_Material, v ) ); break; }
+        }
+
         std::map<std::string, int> PartIndex;
         for( std::size_t i = 0; i < S.m_Parts.size(); ++i )
         {
@@ -843,6 +853,17 @@ namespace xparts
                 ;
             }); Err ) return "the Material record: " + Text( Err );
 
+        if( File.getRecordName() == "Finish" )
+        if( auto Err = File.Record( "Finish", [&]( std::size_t& C, xerr& ){ S.m_Finishes.resize( C ); }, [&]( std::size_t I, xerr& Err )
+            {
+                auto& F = S.m_Finishes[I];
+                   (Err = File.Field( "Material", F.m_Material ))
+                || (Err = File.Field( "Color",    F.m_R, F.m_G, F.m_B ))
+                || (Err = File.Field( "Rough",    F.m_Rough ))
+                || (Err = File.Field( "Metal",    F.m_Metal ))
+                ;
+            }); Err ) return "the Finish record: " + Text( Err );
+
         if( File.getRecordName() == "Profile" )
         if( auto Err = File.Record( "Profile", [&]( std::size_t& C, xerr& ){ S.m_Profiles.resize( C ); }, [&]( std::size_t I, xerr& Err )
             {
@@ -920,6 +941,15 @@ namespace xparts
 
         G.m_MaterialInstance.resize( S.m_Materials.size() );
         for( std::size_t i = 0; i < S.m_Materials.size(); ++i ) G.m_MaterialInstance[i].m_Name = S.m_Materials[i].m_Path.empty() ? S.m_Materials[i].m_Name : S.m_Materials[i].m_Path;
+        for( auto& F : S.m_Finishes ) for( std::size_t i = 0; i < S.m_Materials.size(); ++i ) if( S.m_Materials[i].m_Name == F.m_Material )
+        {
+            // the same names and forms the model importer gives a material's constants, so the material import makes the instance from them
+            using mi = geom::material_instance;
+            auto& P = G.m_MaterialInstance[i].m_Params;
+            P.push_back( { mi::params_type::F4, "DiffuseColor",    std::format( "{},{},{},1", F.m_R, F.m_G, F.m_B ) } );
+            P.push_back( { mi::params_type::F1, "RoughnessFactor", std::format( "{}", F.m_Rough ) } );
+            P.push_back( { mi::params_type::F1, "MetallicFactor",  std::format( "{}", F.m_Metal ) } );
+        }
 
         G.m_Mesh.resize( M.m_Solids.size() );
         for( std::size_t iSolid = 0; iSolid < M.m_Solids.size(); ++iSolid )

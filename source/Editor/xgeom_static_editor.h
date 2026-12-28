@@ -16,6 +16,7 @@
 #include "plugins/xmaterial_instance.plugin/source/Editor/xmaterial_instance_import_editor.h"
 #include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_editor_preview.h"
 #include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_thumbnail.h"
+#include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_editor_parts.h"
 #include "dependencies/xresource_pipeline_v2/source/editor/xresource_editor_resources.h"
 #include "plugins/xgeom_static.plugin/source/xgeom_static_xgpu_rsc_loader.cpp"      // the resource loader: compiled once, in the host's translation unit
 
@@ -236,14 +237,35 @@ namespace xgeom_static_editor
             AddPanel("Rendering Settings", dock::left,   [this] { m_SettingsInspector.Show(); });
             AddPanel("Preview",            dock::center, [this] { RenderPreview(); });
             AddPanel("Scene Hierarchy",    dock::left_bottom, [this] { RenderHierarchy(); });
-            AddPanel("Description",        dock::right,  [this] { m_Import.DrawUnusedButton(); m_DescriptorInspector.Show(); });
+            AddPanel("Description",        dock::right,  [this] { DrawPartsParameters(); m_Import.DrawUnusedButton(); m_DescriptorInspector.Show(); });
 
             if (pDevice && m_Preview.Init(*pDevice)) ReloadResource();
         }
 
         ~session() noexcept override { xresource::g_Mgr.ReleaseRef(m_GeomRef); }
 
-        void OnCompiled() noexcept override { ReloadResource(); }
+        void OnCompiled() noexcept override { m_Parts.m_bLive = false; ReloadResource(); }
+        void OnCompileFailed() noexcept override { m_Parts.m_bLive = false; }
+
+        // A parts file's parameters as sliders, above the descriptor. Moving one shows the new model at once (the parts library works it
+        // out, drawn flat over the preview); letting go makes the edit one undo step and starts the compile that replaces the picture.
+        parts_panel m_Parts;
+        void DrawPartsParameters() noexcept
+        {
+            if (!m_Document.m_pDescriptor) return;
+            auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
+            if (!parts_panel::IsParts(Desc.m_ImportAsset)) { m_Parts.m_bLive = false; return; }
+            m_Parts.Sync(std::format(L"{}/{}", xresource_editor::g_LibMgr.m_ProjectPath, Desc.m_ImportAsset));
+            const auto Change = m_Parts.Draw(Desc, [this] { return m_Document.Snapshot(); });
+            if (Change == parts_panel::change::none) return;
+            m_Document.m_bDirty = true;
+            if (Change != parts_panel::change::let_go) return;
+            const std::string After = m_Document.Snapshot();
+            if (After == m_Parts.m_Before) { m_Parts.m_bLive = false; return; }
+            if (auto Err = m_Undo.Execute(std::format("SnapshotEdit -Label {} -Before {} -After {}", xeditor::Quote("Parts parameter"), xeditor::Quote(m_Parts.m_Before), xeditor::Quote(After))); !Err.empty())
+                xeditor::NotifyToast(std::format("edit failed: {}", Err));
+            if (m_Parts.m_Live.m_Errors.empty()) (void)m_Undo.Query("Compile");      // a model the checks refuse is not sent to the compiler: its lines say why
+        }
 
         // The import part of the descriptor (xmaterial_instance_import_editor.h)
         static xmaterial_instance::import::editor::slots GetImportSlots(xresource_pipeline::descriptor::base& Base) noexcept
@@ -356,6 +378,9 @@ namespace xgeom_static_editor
             });
             ImGui::PopClipRect();
             xeditor::mesh_budget::DrawBoxes(*ImGui::GetWindowDrawList(), m_Preview.m_Settings.m_View.getW2C(), Min, Avail, m_Preview.m_Renderer.getNotDrawn());     // what it did not draw
+            if (m_Parts.m_bLive && m_Document.m_pDescriptor)       // a slider is moving, or its compile is on the way: the model as the sliders stand
+                m_Parts.DrawLive(*ImGui::GetWindowDrawList(), m_Preview.m_Settings.m_View.getW2C(), m_Preview.m_Settings.m_View.getPosition()
+                               , xeditor::transform_gizmo::Matrix(xeditor::transform_gizmo::PreOf(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_PreTranslation)), Min, Avail);
             {   // the human scale reference: 1.8 m beside the mesh as drawn (the Scale being edited)
                 xmath::fvec3 BoxMin = pGeom->m_BBox.m_Min, BoxMax = pGeom->m_BBox.m_Max;
                 xeditor::scale_reference::TransformBox(m_Preview.m_PendingL2W, BoxMin, BoxMax);
