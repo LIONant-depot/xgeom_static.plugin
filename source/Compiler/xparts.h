@@ -48,7 +48,7 @@ namespace xparts
     // A parameter's value on its steps: Min, Min + Step, Min + 2 Step ... (any value when Step is 0)
     inline float Snap( const param& P, float v ) noexcept { return P.m_Step > 0 ? P.m_Min + std::round( ( v - P.m_Min ) / P.m_Step ) * P.m_Step : v; }
 
-    struct finish   { std::string m_Material; float m_R = 1, m_G = 1, m_B = 1, m_Rough = 0.6f, m_Metal = 0; };     // how a material looks: its colour (as picked on a screen, 0 to 1), how rough, how much metal
+    struct finish   { std::string m_Material; float m_R = 1, m_G = 1, m_B = 1, m_Rough = 0.6f, m_Metal = 0, m_Glow = 0, m_Opacity = 1; };     // (version 4) m_Glow: above 0 the material is lit by itself, in its colour; m_Opacity: below 1 one sees through it     // how a material looks: its colour (as picked on a screen, 0 to 1), how rough, how much metal
     struct profile_point { std::string m_Name, m_R, m_Y; };
     struct path_point    { std::string m_Name; text3 m_Point; };
     struct part
@@ -123,6 +123,7 @@ namespace xparts
         std::int32_t                m_iPart     = 0;
         std::int32_t                m_iMaterial = 0;
         bool                        m_isPlainBox = false;       // a box that is not turned
+        bool                        m_bSeeThrough = false;      // its material's Finish has Opacity below 1: it hides nothing
         bool                        m_isBox      = false;       // a box, turned or not: other parts can be hidden inside it
         std::int32_t                m_iHinge     = -1;          // the hinge of model::m_Hinges it hangs on, or -1
         std::int32_t                m_Round      = 0;           // for collision: 0 its box, 1 a cylinder standing on its own Y, 2 a sphere, 3 a tube (a capsule a stretch)
@@ -541,6 +542,10 @@ namespace xparts
             auto& F = S.m_Finishes[i];
             if( !std::any_of( S.m_Materials.begin(), S.m_Materials.end(), [&]( auto& Mt ){ return Mt.m_Name == F.m_Material; } ) ) Bad( std::format( "Finish: '{}' is not a material of the Material record", F.m_Material ) );
             for( std::size_t j = 0; j < i; ++j ) if( S.m_Finishes[j].m_Material == F.m_Material ) Bad( std::format( "Finish: the material '{}' has two finishes", F.m_Material ) );
+            // (the graphics thread, 2026-12-29: a see-through material's glow is multiplied by its opacity, so a lit pane comes out dim)
+            if( F.m_Glow > 0.0f && F.m_Opacity < 1.0f ) Bad( std::format( "Finish of '{}': it glows and is see-through at once, and the glow would be dimmed by the opacity. Make the lit part solid, or put a solid lit part behind clear glass", F.m_Material ) );
+            if( !( F.m_Glow >= 0.0f && F.m_Glow <= 1.0f ) ) Bad( std::format( "Finish of '{}': Glow {} is outside 0 to 1 (0 not lit, above 0 lit by itself)", F.m_Material, F.m_Glow ) );
+            if( !( F.m_Opacity >= 0.02f && F.m_Opacity <= 1.0f ) ) Bad( std::format( "Finish of '{}': Opacity {} is outside 0.02 to 1 (1 solid, below 1 see-through; a part nobody should see is left out with if)", F.m_Material, F.m_Opacity ) );
             for( float v : { F.m_R, F.m_G, F.m_B, F.m_Rough, F.m_Metal } ) if( !( v >= 0.0f && v <= 1.0f ) ) { Bad( std::format( "Finish of '{}': {} is outside 0 to 1 (colour, Rough and Metal all go from 0 to 1)", F.m_Material, v ) ); break; }
         }
 
@@ -839,6 +844,7 @@ namespace xparts
                 So.m_Name       = nAll == 1 ? P.m_Name : std::format( "{}.{}", P.m_Name, i );
                 So.m_iPart      = int(iPart);
                 So.m_iMaterial  = iMaterial;
+                for( auto& F : S.m_Finishes ) if( F.m_Material == P.m_Material ) So.m_bSeeThrough = F.m_Opacity < 1.0f;
                 const hinge_at* pHinge = HingeOf.count( P.m_Name ) ? &M.m_Hinges[HingeOf[P.m_Name]] : nullptr;
                 vec3 HingeDeg = { 0, 0, 0 }; if( pHinge ) HingeDeg[pHinge->m_Axis] = pHinge->m_Angle;
                 So.m_iHinge     = pHinge ? HingeOf[P.m_Name] : -1;
@@ -958,11 +964,12 @@ namespace xparts
             if( M.m_Box.m_Min[1] < -touch_tolerance_v ) Bad( std::format( "the model goes {:.3f} m below the floor (Y = 0)", -M.m_Box.m_Min[1] ) );
         }
 
-        // Check 3: nothing is hidden inside a box, also a box that is turned: every corner of the part lies in it
+        // Check 3: nothing is hidden inside a box, also a box that is turned: every corner of the part lies in it.
+        // Only a solid box hides: what is inside glass is seen (a handle in a glass case).
         {
             auto In = []( const solid& A, const solid& B ) { for( auto& Co : A.m_Corners ) if( !B.m_Boxes[0].Holds( Co.m_Pos, touch_tolerance_v ) ) return false; return true; };
             for( std::size_t i = 0; i < M.m_Solids.size(); ++i ) for( std::size_t j = 0; j < M.m_Solids.size(); ++j )
-                if( i != j && M.m_Solids[j].m_isBox && In( M.m_Solids[i], M.m_Solids[j] ) && !( M.m_Solids[i].m_isBox && In( M.m_Solids[j], M.m_Solids[i] ) && i < j ) )
+                if( i != j && M.m_Solids[j].m_isBox && !M.m_Solids[j].m_bSeeThrough && In( M.m_Solids[i], M.m_Solids[j] ) && !( M.m_Solids[i].m_isBox && In( M.m_Solids[j], M.m_Solids[i] ) && i < j ) )
                     Bad( std::format( "part '{}' is hidden inside '{}': nobody can see it", M.m_Solids[i].m_Name, M.m_Solids[j].m_Name ) );
         }
 
@@ -1003,7 +1010,7 @@ namespace xparts
                 || (Err = File.Field( "Triangles", S.m_Triangles ))
                 ;
             }); Err ) return "the Parts record: " + Text( Err );
-        if( S.m_Version < 1 || S.m_Version > 3 ) return std::format( "the Parts record: Version {} is not one this code reads (1, 2 or 3)", S.m_Version );
+        if( S.m_Version < 1 || S.m_Version > 4 ) return std::format( "the Parts record: Version {} is not one this code reads (1 to 4)", S.m_Version );
 
         bool bNoSize = false;
         bool bNoStep = false;       // version 2 added the Step column to Param; a version 1 file has none and every value is allowed
@@ -1039,6 +1046,7 @@ namespace xparts
         if( bNoSize ) return "the Material record: a version 3 file has a Size column (Size:f, the metres one repeat of the texture covers); this one has none";
         for( auto& Ma : S.m_Materials ) if( !( Ma.m_Size > 0 ) || !std::isfinite( Ma.m_Size ) ) return std::format( "the Material record: '{}' has Size {}; it is the metres one repeat of its texture covers, more than 0", Ma.m_Name, Ma.m_Size );
 
+        bool bNoGlow = false;
         if( File.getRecordName() == "Finish" )
         if( auto Err = File.Record( "Finish", [&]( std::size_t& C, xerr& ){ S.m_Finishes.resize( C ); }, [&]( std::size_t I, xerr& Err )
             {
@@ -1048,7 +1056,10 @@ namespace xparts
                 || (Err = File.Field( "Rough",    F.m_Rough ))
                 || (Err = File.Field( "Metal",    F.m_Metal ))
                 ;
+                // Version 4 added Glow and Opacity. Before it: nothing glows and nothing is see-through.
+                if( !Err && S.m_Version >= 4 ) { if( auto E = File.Field( "Glow", F.m_Glow ); E ) { E.clear(); bNoGlow = true; } else if( auto E2 = File.Field( "Opacity", F.m_Opacity ); E2 ) { E2.clear(); bNoGlow = true; } }
             }); Err ) return "the Finish record: " + Text( Err );
+        if( bNoGlow ) return "the Finish record: a version 4 file has the columns Glow:f (0 not lit, above 0 lit by itself) and Opacity:f (1 solid, below 1 see-through) after Metal; this one has not";
 
         if( File.getRecordName() == "Profile" )
         if( auto Err = File.Record( "Profile", [&]( std::size_t& C, xerr& ){ S.m_Profiles.resize( C ); }, [&]( std::size_t I, xerr& Err )
@@ -1342,6 +1353,10 @@ namespace xparts
             P.push_back( { mi::params_type::F4, "DiffuseColor",    std::format( "{},{},{},1", F.m_R, F.m_G, F.m_B ) } );
             P.push_back( { mi::params_type::F1, "RoughnessFactor", std::format( "{}", F.m_Rough ) } );
             P.push_back( { mi::params_type::F1, "MetallicFactor",  std::format( "{}", F.m_Metal ) } );
+            // (version 4) the two constants the material import already knows from other models: a colour above 0 makes the material lit by
+            // itself, an opacity below 1 makes it blend (the import then takes the project's translucent material)
+            if( F.m_Glow > 0 )        P.push_back( { mi::params_type::F4, "EmissiveColor", std::format( "{},{},{},1", F.m_R * F.m_Glow, F.m_G * F.m_Glow, F.m_B * F.m_Glow ) } );
+            if( F.m_Opacity < 1.0f )  P.push_back( { mi::params_type::F1, "OpacityFactor", std::format( "{}", F.m_Opacity ) } );
         }
 
         G.m_Mesh.resize( M.m_Solids.size() );
