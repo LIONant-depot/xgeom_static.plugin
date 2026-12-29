@@ -316,6 +316,13 @@ namespace xgeom_static_editor
             if (!parts_panel::IsParts(Desc.m_ImportAsset)) return "PartsMistakes: this model is not made from a parts file";
             return m_Parts.Mistakes(Desc);
         } };
+        xeditor::lambda_query_cmd m_PartsCollision{ m_Undo, "PartsCollision", "The collision shapes the model of a parts file would get as the sliders stand, and the parts that get none. Usage: PartsCollision", [this]() -> std::string
+        {
+            if (!m_Document.m_pDescriptor) return "PartsCollision: nothing loaded";
+            auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
+            if (!parts_panel::IsParts(Desc.m_ImportAsset)) return "PartsCollision: this model is not made from a parts file";
+            return m_Parts.CollisionAnswer(Desc);
+        } };
         xmath::fmat4 PartsL2W() const noexcept { return xeditor::transform_gizmo::Matrix(xeditor::transform_gizmo::PreOf(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_PreTranslation)); }
         std::string PickPartAt(float U, float V) noexcept
         {

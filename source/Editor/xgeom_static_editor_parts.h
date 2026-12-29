@@ -48,6 +48,7 @@ namespace xgeom_static_editor
         xparts::model                   m_Whole;                // the model as the sliders stand, for the click (m_Live is only there while a compile is due)
         std::string                     m_WholeSig;
         bool                            m_bWhole = false;
+        std::string                     m_CollisionSig, m_CollisionText, m_CollisionLeft;      // what Collision() worked out, and for which sliders
 
         // The quick picture, kept until the view or the model changes
         struct picture
@@ -311,6 +312,18 @@ namespace xgeom_static_editor
                 if (Now.m_Errors.empty() && m_bLive)
                     ImGui::TextDisabled("%.2f x %.2f x %.2f m    %zu triangles", Now.m_Box.m_Max[0] - Now.m_Box.m_Min[0], Now.m_Box.m_Max[1] - Now.m_Box.m_Min[1]
                                         , Now.m_Box.m_Max[2] - Now.m_Box.m_Min[2], Now.m_nTriangles);
+                // The collision it would get in a level, and in plain words the parts one would walk through
+                if (Now.m_Errors.empty() && m_bLive)
+                {
+                    Collision(Desc);
+                    ImGui::TextDisabled("%s", m_CollisionText.c_str());
+                    if (!m_CollisionLeft.empty())
+                    {
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.75f, 0.3f, 1.0f));
+                        ImGui::TextWrapped("One would walk through: %s. They are thinner than 5 cm and get no collision shape. The Arg collide 1 on a part gives it one.", m_CollisionLeft.c_str());
+                        ImGui::PopStyleColor();
+                    }
+                }
             }
             // The part that was clicked: where it is written, and its line
             if (const auto Text = PickedText(); !Text.empty())
@@ -337,6 +350,30 @@ namespace xgeom_static_editor
                 m_Whole = xparts::Evaluate(m_Source, Sliders); m_WholeSig = Now; m_bWhole = true;
             }
             return m_Whole;
+        }
+        // The collision shapes the model would get, in words: m_CollisionText says how many and what, m_CollisionLeft names the
+        // parts one would walk through (empty: none). Worked out once for each state of the sliders.
+        void Collision(const xgeom_static::descriptor& Desc) noexcept
+        {
+            const auto& M = Whole(Desc);
+            if (m_CollisionSig == m_WholeSig && !m_CollisionText.empty()) return;
+            m_CollisionSig = m_WholeSig; m_CollisionLeft.clear();
+            if (!M.m_Errors.empty()) { m_CollisionText = "Collision: none while the model has a mistake"; return; }
+            static const char* const kind_v[] = { "box", "cylinder", "sphere", "capsule" };
+            std::vector<std::string> Left;
+            const auto L = xparts::Colliders(m_Source, M, {}, &Left);
+            int nHinged = 0; for (auto& C : L) nHinged += C.m_iHinge >= 0;
+            m_CollisionText = std::format("Collision: {} shape{}", L.size(), L.size() == 1 ? "" : "s");
+            if (L.size() == 1) m_CollisionText += std::format(", a {} {:.2f} x {:.2f} x {:.2f} m", kind_v[L[0].m_Kind], L[0].m_Size[0], L[0].m_Size[1], L[0].m_Size[2]);
+            if (nHinged) m_CollisionText += std::format(", {} on a hinge", nHinged);
+            for (auto& N : Left) { m_CollisionLeft += m_CollisionLeft.empty() ? "" : ", "; m_CollisionLeft += N; }
+        }
+        // The same as one answer for a typed question
+        std::string CollisionAnswer(const xgeom_static::descriptor& Desc) noexcept
+        {
+            if (!m_Why.empty()) return m_Why;
+            Collision(Desc);
+            return m_CollisionLeft.empty() ? m_CollisionText : m_CollisionText + "\nno shape for: " + m_CollisionLeft;
         }
         // One triangle of a solid on the picture (pixels from the picture's corner). -> false: behind the eye, without area, or facing away
         static bool OnPicture(const xparts::solid& S, const std::array<std::int32_t, 3>& T, const xmath::fmat4& W2C, const xmath::fvec3& Eye, const xmath::fmat4& L2W, const ImVec2& Size, parts_raster::tri& Out) noexcept
