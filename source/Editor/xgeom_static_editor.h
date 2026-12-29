@@ -296,7 +296,7 @@ namespace xgeom_static_editor
             AddPanel("Rendering Settings", dock::left,   [this] { m_SettingsInspector.Show(); });
             AddPanel("Preview",            dock::center, [this] { RenderPreview(); });
             AddPanel("Scene Hierarchy",    dock::left_bottom, [this] { RenderHierarchy(); });
-            AddPanel("Description",        dock::right,  [this] { (void)m_Words.m_Job.Poll(); if (m_Edit.m_bCompile) { m_Edit.m_bCompile = false; (void)m_Undo.Query("Compile"); } DrawPartsParameters(); m_Import.DrawUnusedButton(); m_DescriptorInspector.Show(); });
+            AddPanel("Description",        dock::right,  [this] { (void)m_Words.m_Job.Poll(); TakeUpCompile(); DrawPartsParameters(); m_Import.DrawUnusedButton(); m_DescriptorInspector.Show(); });
             AddPanel("Graph",              dock::bottom, [this] { DrawPartsGraph(); });
 
             if (pDevice && m_Preview.Init(*pDevice)) ReloadResource();
@@ -447,12 +447,25 @@ namespace xgeom_static_editor
             graph_tab::Draw(m_Graph, m_GraphText, m_Parts.m_Picked, [this](const std::string& Name) { m_Parts.SetPicked(Name); }, m_GraphChecker,
                 [this](const std::string& Line) { return m_Undo.Execute(Line); });
         }
+        // After an edit or its Undo the model is made again. The wish stays until a compile was really queued for it (asked again
+        // twice a second, for a minute at most): six Undos in a row left the model of before the last ones (2026-12-30).
+        double          m_EditCompileAsked = 0, m_EditCompileSince = 0;
+        void TakeUpCompile() noexcept
+        {
+            if (!m_Edit.m_bCompile) { m_EditCompileSince = 0; return; }
+            const double Now = ImGui::GetTime();
+            if (m_EditCompileSince == 0) m_EditCompileSince = Now;
+            if (Now - m_EditCompileAsked < 0.5) return;
+            m_EditCompileAsked = Now;
+            m_Edit.m_Compile = m_Undo.Query("Compile");
+            if (m_Edit.m_Compile.find("queued") != std::string::npos || Now - m_EditCompileSince > 60.0) m_Edit.m_bCompile = false;
+        }
         parts_edit_cmd  m_PartsEdit{ m_Undo, m_Document, m_Edit, [this](std::wstring& Path) { return PartsFileOf(Path); } };
         xeditor::lambda_query_cmd m_PartsEditInfo{ m_Undo, "PartsEditInfo", "What the last PartsEdit did (the lines it changed), and what the checker says about the file now. Usage: PartsEditInfo", [this]() -> std::string
         {
             std::wstring Path; if (const std::string Why = PartsFileOf(Path); !Why.empty()) return "PartsEditInfo: " + Why;
             const std::string Checker = xparts_writer::Check(Path);
-            return std::format("PartsEditInfo: {}. The checker: {}", m_Edit.m_Last.empty() ? std::string("no edit yet") : m_Edit.m_Last, Checker.empty() ? std::string("good") : "\n" + Checker);
+            return std::format("PartsEditInfo: {}. The model: {}. The checker: {}", m_Edit.m_Last.empty() ? std::string("no edit yet") : m_Edit.m_Last, m_Edit.m_bCompile ? std::string("waiting to be made again") : m_Edit.m_Compile.empty() ? std::string("as it was") : m_Edit.m_Compile, Checker.empty() ? std::string("good") : "\n" + Checker);
         } };
         xeditor::lambda_query_cmd m_PartsRevision{ m_Undo, "PartsRevision", "The revision of the model's parts file: a short name for its bytes as they are now, for PartsEdit -Rev. Usage: PartsRevision", [this]() -> std::string
         {

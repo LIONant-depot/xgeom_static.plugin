@@ -19,6 +19,7 @@ namespace xgeom_static_editor
         std::string     m_Last;                     // what the last PartsEdit did, in words
         std::string     m_Checker;                  // what the checker said about the file after it: empty when good
         bool            m_bCompile = false;
+        std::string     m_Compile;                  // what the editor answered when the model was last asked to be made again
 
         static std::string Lines(const std::vector<std::size_t>& L)
         {
