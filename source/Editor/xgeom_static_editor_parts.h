@@ -44,6 +44,7 @@ namespace xgeom_static_editor
         std::vector<std::string>        m_MaterialNotes;        // what could not be done about a material the file names, in words
         std::vector<xparts::part_line>  m_PartLines;            // where each part is written in the file
         std::string                     m_Picked;               // the part that was clicked in the picture (empty: none)
+        std::string                     m_Wanted;               // a part to pick once the file is read again (see SetPicked)
         std::set<std::string>           m_PickedParams;         // the parameters that reach it: their rows light up
         xparts::model                   m_Whole;                // the model as the sliders stand, for the click (m_Live is only there while a compile is due)
         std::string                     m_WholeSig;
@@ -85,7 +86,8 @@ namespace xgeom_static_editor
                 const std::string Text((std::istreambuf_iterator<char>(In)), std::istreambuf_iterator<char>());
                 m_PartLines = xparts::PartLines(Text);
             }
-            SetPicked(m_Picked);        // the same part stays picked when the file is saved, if it is still there
+            SetPicked(m_Wanted.empty() ? m_Picked : m_Wanted);        // the same part stays picked when the file is saved, if it is still there
+            m_Wanted.clear();
         }
 
         // -> the place of the part in the file's Part record, or -1
@@ -94,9 +96,10 @@ namespace xgeom_static_editor
             for (std::size_t i = 0; i < m_Source.m_Parts.size(); ++i) if (m_Source.m_Parts[i].m_Name == Name) return static_cast<int>(i);
             return -1;
         }
-        void SetPicked(const std::string& Name) noexcept
+        void SetPicked(const std::string Name) noexcept      // (by value: it is called with m_Picked and m_Wanted themselves)
         {
             const int i = PartIndex(Name);
+            m_Wanted       = i < 0 ? Name : std::string{};      // a part the file as it was read does not have yet (a copy, a rename just made): picked when the file is read again
             m_Picked       = i < 0 ? std::string{} : Name;
             m_PickedParams = i < 0 ? std::set<std::string>{} : xparts::ParamsOf(m_Source, static_cast<std::size_t>(i));
         }

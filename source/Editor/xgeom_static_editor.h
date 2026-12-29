@@ -246,7 +246,8 @@ namespace xgeom_static_editor
         void RegisterActions(ximgui::actions::context& Ctx) noexcept override { Ctx.Scope(m_EditorActions, "Preview"); Ctx.Scope(m_GizmoActions, "Preview"); }
         // 1: a model made from a parts file has its Graph under the picture, so both show at once. A model's saved layout from before the
         // Graph panel put it as a tab over the picture (the dock space is built once). Other models keep the layout they have.
-        int LayoutVersion() const noexcept override { std::wstring Path; return PartsFileOf(Path).empty() ? 1 : 0; }
+        int LayoutVersion() const noexcept override { std::wstring Path; return PartsFileOf(Path).empty() ? 2 : 0; }
+        float BottomShare() const noexcept override { return 0.45f; }      // the Graph with a part's card under the nodes needs the room
         static_geom_inspector               m_Info;
         xeditor::set_preview_cmd<render_settings>  m_SetPreview;
         xeditor::list_preview_cmd<render_settings> m_ListPreview;
