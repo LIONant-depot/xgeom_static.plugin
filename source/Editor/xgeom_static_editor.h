@@ -300,7 +300,9 @@ namespace xgeom_static_editor
             AddPanel("Preview",            dock::center, [this] { RenderPreview(); });
             AddPanel("Scene Hierarchy",    dock::left_bottom, [this] { RenderHierarchy(); });
             AddPanel("Description",        dock::right,  [this] { (void)m_Words.m_Job.Poll(); TakeUpCompile(); DrawPartsParameters(); m_Import.DrawUnusedButton(); m_DescriptorInspector.Show(); });
-            AddPanel("Graph",              dock::bottom, [this] { DrawPartsGraph(); });
+            // Only a model made from a parts file has a graph. For every other model the panel is not there at all: as a tab it stood in
+            // front of the picture of every model whose saved layout was older than the panel (Bistro's, 2026-12-30)
+            AddPanel("Graph",              dock::bottom, [this] { DrawPartsGraph(); }, 0, [this] { std::wstring Path; return PartsFileOf(Path).empty(); });
 
             if (pDevice && m_Preview.Init(*pDevice)) ReloadResource();
         }
