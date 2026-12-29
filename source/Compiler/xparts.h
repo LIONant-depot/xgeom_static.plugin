@@ -272,6 +272,44 @@ namespace xparts
             }
         }
 
+        // A box with its twelve edges cut at 45 degrees, Bevel metres wide on each face (a chamfer). Every face keeps its own flat
+        // normal on all its corners, and an edge's strip runs between the corners of the two faces it joins: so the light turns
+        // smoothly across the strip and the faces stay flat. 24 corners as a plain box has, 44 triangles for its 12.
+        inline void BevelBox( mesh& M, const vec3& Size, float Bevel )
+        {
+            const vec3 H = { Size[0] * 0.5f, Size[1] * 0.5f, Size[2] * 0.5f };
+            // The corner of the box with signs (sx, sy, sz), as the face along axis a sees it: pulled in along the other two
+            std::int32_t V[8][3];
+            for( int c = 0; c < 8; ++c ) for( int a = 0; a < 3; ++a )
+            {
+                vec3 P, N = {};
+                for( int k = 0; k < 3; ++k ) { const float s = ( c >> k ) & 1 ? 1.0f : -1.0f; P[k] = s * ( k == a ? H[k] : H[k] - Bevel ); if( k == a ) N[k] = s; }
+                V[c][a] = M.Corner( P, N );
+            }
+            // Counter-clockwise seen from outside: the shape is round its own middle, so outside is away from it
+            auto Out = [&]( std::int32_t a, std::int32_t b, std::int32_t c )
+            {
+                const auto& A = M.m_Corners[a].m_Pos; const auto& B = M.m_Corners[b].m_Pos; const auto& C = M.m_Corners[c].m_Pos;
+                const vec3 Mid = { ( A[0] + B[0] + C[0] ) / 3, ( A[1] + B[1] + C[1] ) / 3, ( A[2] + B[2] + C[2] ) / 3 };
+                if( Dot( Cross( Sub( B, A ), Sub( C, A ) ), Mid ) >= 0 ) M.Triangle( a, b, c ); else M.Triangle( a, c, b );
+            };
+            for( int a = 0; a < 3; ++a )
+            {
+                const int b = ( a + 1 ) % 3, c = ( a + 2 ) % 3;
+                for( int s = 0; s < 2; ++s )
+                {   // the face along a on side s: its four corners, in order round it
+                    const int c0 = ( s << a ), c1 = c0 | ( 1 << b ), c2 = c1 | ( 1 << c ), c3 = c0 | ( 1 << c );
+                    Out( V[c0][a], V[c1][a], V[c2][a] ); Out( V[c0][a], V[c2][a], V[c3][a] );
+                }
+                for( int sb = 0; sb < 2; ++sb ) for( int sc = 0; sc < 2; ++sc )
+                {   // the edge that runs along a, between the face along b and the face along c
+                    const int lo = ( sb << b ) | ( sc << c ), hi = lo | ( 1 << a );
+                    Out( V[lo][b], V[hi][b], V[hi][c] ); Out( V[lo][b], V[hi][c], V[lo][c] );
+                }
+            }
+            for( int c = 0; c < 8; ++c ) Out( V[c][0], V[c][1], V[c][2] );      // the eight corners
+        }
+
         // A box whose top is narrower along X than its bottom: Top is the top's width as a part of the bottom's (0 = a ridge).
         inline void Wedge( mesh& M, const vec3& Size, float Top )
         {
@@ -545,7 +583,7 @@ namespace xparts
             if( auto It = Args.find( "if" ); It != Args.end() )
             {
                 float v = 1; if( !Number( It->second, v, Where + ", Arg if" ) ) continue;
-                if( v == 0 ) { Allowed( { "sides", "top", "profile", "sweep", "path", "bend", "section" } ); continue; }
+                if( v == 0 ) { Allowed( { "sides", "top", "profile", "sweep", "path", "bend", "section", "bevel" } ); continue; }
             }
 
             vec3 Size = {}, Pos = {}, Rot = {};
@@ -571,14 +609,28 @@ namespace xparts
 
             if( P.m_Shape == "box" )
             {
-                Allowed( {} );
-                if( Ok ) Box( Mesh, Size );
+                Allowed( { "bevel" } );
+                const float Bevel = ArgNumber( "bevel", 0, 0, 1000 );
+                if( Ok && Bevel * 2 >= std::min( { Size[0], Size[1], Size[2] } ) ) { Bad( std::format( "{}: Arg bevel is {} m, and the part is only {} m at its thinnest; a bevel must be less than half of that", Where, Bevel, std::min( { Size[0], Size[1], Size[2] } ) ) ); Ok = false; }
+                if( Ok ) { if( Bevel > 0 ) BevelBox( Mesh, Size, Bevel ); else Box( Mesh, Size ); }
             }
             else if( P.m_Shape == "cyl" )
             {
-                Allowed( { "sides", "top" } );
+                Allowed( { "sides", "top", "bevel" } );
                 const int   Sides = int( ArgNumber( "sides", 16, 3, 128 ) );
                 const float Top   = ArgNumber( "top", 1, 0, 100 );
+                const float Bevel = ArgNumber( "bevel", 0, 0, 1000 );
+                // A bevel cuts the two rims at 45 degrees: Bevel metres off the height and off the radius, as a part of the radius
+                const float hy = Size[1] * 0.5f, Thin = std::min( { Size[0], Size[1], Size[2] } ), In = Bevel / std::max( 1e-6f, 0.25f * ( Size[0] + Size[2] ) );
+                if( Ok && Bevel * 2 >= Thin ) { Bad( std::format( "{}: Arg bevel is {} m, and the part is only {} m at its thinnest; a bevel must be less than half of that", Where, Bevel, Thin ) ); Ok = false; }
+                if( Ok && Bevel > 0 )
+                {
+                    std::vector<std::array<float, 2>> Outline = { { 0, -hy }, { 1 - In, -hy }, { 1, -hy + Bevel } };
+                    if( Top - In > 0.01f ) { Outline.push_back( { Top, hy - Bevel } ); Outline.push_back( { Top - In, hy } ); } else Outline.push_back( { Top, hy } );      // a point, or nearly: no rim to cut
+                    Outline.push_back( { 0, hy } );
+                    Turned( Mesh, Outline, Size[0] * 0.5f, Size[2] * 0.5f, Sides, 360 );
+                }
+                else
                 if( Ok ) Turned( Mesh, { { 0, -Size[1] * 0.5f }, { 1, -Size[1] * 0.5f }, { Top, Size[1] * 0.5f }, { 0, Size[1] * 0.5f } }, Size[0] * 0.5f, Size[2] * 0.5f, Sides, 360 );
                 if( Ok && Top > 1 ) { Bad( std::format( "{}: Arg top is {}; it is the top's width as a part of the bottom's, 0 to 1 (turn the part over for a wider top)", Where, Top ) ); Ok = false; }
             }

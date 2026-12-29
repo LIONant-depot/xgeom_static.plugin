@@ -224,7 +224,10 @@ namespace xgeom_static_editor
         // The lines about materials, under the sliders
         void DrawMaterialNotes() const noexcept
         {
-            for (auto& N : m_MaterialNotes) ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", N.c_str());
+            // Wrapped: a note is a whole sentence and the panel is narrow
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.4f, 1.0f));
+            for (auto& N : m_MaterialNotes) ImGui::TextWrapped("%s", N.c_str());
+            ImGui::PopStyleColor();
         }
 
         void Evaluate(const xgeom_static::descriptor& Desc) noexcept
@@ -239,7 +242,7 @@ namespace xgeom_static_editor
         {
             change Result = change::none;
             if (!ImGui::CollapsingHeader("Parameters", ImGuiTreeNodeFlags_DefaultOpen)) return Result;
-            if (!m_Why.empty())           { ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", m_Why.c_str()); return Result; }
+            if (!m_Why.empty())           { ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.4f, 1.0f)); ImGui::TextWrapped("%s", m_Why.c_str()); ImGui::PopStyleColor(); return Result; }
             if (m_Source.m_Params.empty()) { ImGui::TextDisabled("This parts file has no parameters."); return Result; }
 
             const float Full   = ImGui::GetContentRegionAvail().x;
@@ -301,7 +304,7 @@ namespace xgeom_static_editor
             // What the checks say about the model as the sliders stand (the same checks the compile runs)
             if (m_bLive)
             {
-                for (auto& E : m_Live.m_Errors) ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", E.c_str());
+                { ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.4f, 1.0f)); for (auto& E : m_Live.m_Errors) ImGui::TextWrapped("%s", E.c_str()); ImGui::PopStyleColor(); }
                 if (m_Live.m_Errors.empty())
                     ImGui::TextDisabled("%.2f x %.2f x %.2f m    %zu triangles", m_Live.m_Box.m_Max[0] - m_Live.m_Box.m_Min[0], m_Live.m_Box.m_Max[1] - m_Live.m_Box.m_Min[1]
                                         , m_Live.m_Box.m_Max[2] - m_Live.m_Box.m_Min[2], m_Live.m_nTriangles);
@@ -368,6 +371,8 @@ namespace xgeom_static_editor
             const int iPart = PartIndex(m_Picked);
             if (iPart < 0 || !m_Why.empty()) return;
             DL.PushClipRect(Min, ImVec2(Min.x + Size.x, Min.y + Size.y), true);
+            // Without the draw list's smoothed edges: a see-through fill smoothed on each triangle shows a line where two of them meet
+            const auto Flags = DL.Flags; DL.Flags &= ~ImDrawListFlags_AntiAliasedFill;
             for (auto& S : Whole(Desc).m_Solids)
             {
                 if (S.m_iPart != iPart) continue;
@@ -375,6 +380,7 @@ namespace xgeom_static_editor
                     if (parts_raster::tri Out{}; OnPicture(S, T, W2C, Eye, L2W, Size, Out))
                         DL.AddTriangleFilled(ImVec2(Min.x + Out.m_X[0], Min.y + Out.m_Y[0]), ImVec2(Min.x + Out.m_X[1], Min.y + Out.m_Y[1]), ImVec2(Min.x + Out.m_X[2], Min.y + Out.m_Y[2]), IM_COL32(255, 205, 60, 90));
             }
+            DL.Flags = Flags;
             DL.PopClipRect();
         }
 
