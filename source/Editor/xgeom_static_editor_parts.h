@@ -301,13 +301,16 @@ namespace xgeom_static_editor
             }
             ImGui::PopID();
 
-            // What the checks say about the model as the sliders stand (the same checks the compile runs)
-            if (m_bLive)
+            // What the checks say about the model as the sliders stand (the same checks the compile runs). Always there, also for
+            // a file that is wrong as it was saved: the mistake is then in the panel and on the part, not only in the compiler's log.
             {
-                { ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.4f, 1.0f)); for (auto& E : m_Live.m_Errors) ImGui::TextWrapped("%s", E.c_str()); ImGui::PopStyleColor(); }
-                if (m_Live.m_Errors.empty())
-                    ImGui::TextDisabled("%.2f x %.2f x %.2f m    %zu triangles", m_Live.m_Box.m_Max[0] - m_Live.m_Box.m_Min[0], m_Live.m_Box.m_Max[1] - m_Live.m_Box.m_Min[1]
-                                        , m_Live.m_Box.m_Max[2] - m_Live.m_Box.m_Min[2], m_Live.m_nTriangles);
+                const auto& Now = Whole(Desc);
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.4f, 1.0f));
+                for (auto& E : Now.m_Errors) ImGui::TextWrapped("%s", E.c_str());
+                ImGui::PopStyleColor();
+                if (Now.m_Errors.empty() && m_bLive)
+                    ImGui::TextDisabled("%.2f x %.2f x %.2f m    %zu triangles", Now.m_Box.m_Max[0] - Now.m_Box.m_Min[0], Now.m_Box.m_Max[1] - Now.m_Box.m_Min[1]
+                                        , Now.m_Box.m_Max[2] - Now.m_Box.m_Min[2], Now.m_nTriangles);
             }
             // The part that was clicked: where it is written, and its line
             if (const auto Text = PickedText(); !Text.empty())
@@ -352,6 +355,19 @@ namespace xgeom_static_editor
             const xmath::fvec3 N(A.m_Y * B.m_Z - A.m_Z * B.m_Y, A.m_Z * B.m_X - A.m_X * B.m_Z, A.m_X * B.m_Y - A.m_Y * B.m_X);
             return N.m_X * N.m_X + N.m_Y * N.m_Y + N.m_Z * N.m_Z > 1.0e-24f && N.m_X * ToEye.m_X + N.m_Y * ToEye.m_Y + N.m_Z * ToEye.m_Z > 0.0f;
         }
+        // What the checks say about the model as the sliders stand, a line each, then the parts they name. "good" when nothing.
+        std::string Mistakes(const xgeom_static::descriptor& Desc) noexcept
+        {
+            if (!m_Why.empty()) return m_Why;
+            const auto& Now = Whole(Desc);
+            if (Now.m_Errors.empty()) return "good";
+            std::string Out;
+            for (auto& E : Now.m_Errors) { Out += E; Out += '\n'; }
+            Out += "drawn in red:";
+            for (auto& N : xparts::NamedParts(Now.m_Errors)) { Out += ' '; Out += N; }
+            return Out;
+        }
+
         // A click at At (pixels from the picture's corner): the part that shows there becomes the picked one; a click on nothing clears it.
         // -> the part's name (empty: nothing there)
         std::string Pick(const xgeom_static::descriptor& Desc, const xmath::fmat4& W2C, const xmath::fvec3& Eye, const xmath::fmat4& L2W, const ImVec2& Size, const ImVec2& At) noexcept
@@ -369,16 +385,21 @@ namespace xgeom_static_editor
         void DrawPicked(ImDrawList& DL, const xgeom_static::descriptor& Desc, const xmath::fmat4& W2C, const xmath::fvec3& Eye, const xmath::fmat4& L2W, const ImVec2& Min, const ImVec2& Size) noexcept
         {
             const int iPart = PartIndex(m_Picked);
-            if (iPart < 0 || !m_Why.empty()) return;
+            if (!m_Why.empty()) return;
+            const auto& Now   = Whole(Desc);
+            const auto  Wrong = xparts::NamedParts(Now.m_Errors);       // the parts and copies a mistake names: red, so the eye finds them
+            if (iPart < 0 && Wrong.empty()) return;
             DL.PushClipRect(Min, ImVec2(Min.x + Size.x, Min.y + Size.y), true);
             // Without the draw list's smoothed edges: a see-through fill smoothed on each triangle shows a line where two of them meet
             const auto Flags = DL.Flags; DL.Flags &= ~ImDrawListFlags_AntiAliasedFill;
-            for (auto& S : Whole(Desc).m_Solids)
+            for (auto& S : Now.m_Solids)
             {
-                if (S.m_iPart != iPart) continue;
+                const bool bWrong = Wrong.count(S.m_Name) || (static_cast<std::size_t>(S.m_iPart) < m_Source.m_Parts.size() && Wrong.count(m_Source.m_Parts[S.m_iPart].m_Name));
+                if (!bWrong && S.m_iPart != iPart) continue;
+                const ImU32 Color = bWrong ? IM_COL32(255, 45, 30, 150) : IM_COL32(255, 205, 60, 90);
                 for (auto& T : S.m_Triangles)
                     if (parts_raster::tri Out{}; OnPicture(S, T, W2C, Eye, L2W, Size, Out))
-                        DL.AddTriangleFilled(ImVec2(Min.x + Out.m_X[0], Min.y + Out.m_Y[0]), ImVec2(Min.x + Out.m_X[1], Min.y + Out.m_Y[1]), ImVec2(Min.x + Out.m_X[2], Min.y + Out.m_Y[2]), IM_COL32(255, 205, 60, 90));
+                        DL.AddTriangleFilled(ImVec2(Min.x + Out.m_X[0], Min.y + Out.m_Y[0]), ImVec2(Min.x + Out.m_X[1], Min.y + Out.m_Y[1]), ImVec2(Min.x + Out.m_X[2], Min.y + Out.m_Y[2]), Color);
             }
             DL.Flags = Flags;
             DL.PopClipRect();
@@ -390,7 +411,7 @@ namespace xgeom_static_editor
         // worked out again only when the view or the model changed.
         void DrawLive(ImDrawList& DL, const xmath::fmat4& W2C, const xmath::fvec3& Eye, const xmath::fmat4& L2W, const ImVec2& Min, const ImVec2& Size) const noexcept
         {
-            if (!m_bLive || !m_Live.m_Errors.empty() || Size.x < 2.0f || Size.y < 2.0f) return;
+            if (!m_bLive || m_Live.m_Solids.empty() || Size.x < 2.0f || Size.y < 2.0f) return;      // a model with a mistake is drawn too, as far as it could be made: the mistake shows on it
             constexpr float kNearW  = 1.0e-3f;
             constexpr float kPixels = 450000.0f;            // above this the picture is made of cells of 2, 3 ... pixels: the cost stays the same on a big screen
             auto& Pic = m_Picture;

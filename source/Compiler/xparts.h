@@ -1044,6 +1044,16 @@ namespace xparts
         return Out;
     }
 
+    // The parts and copies a list of mistakes names: every name written as part 'name' (a copy is 'leg.2', its part 'leg')
+    inline std::set<std::string> NamedParts( const std::vector<std::string>& Errors )
+    {
+        std::set<std::string> Out;
+        for( auto& E : Errors )
+            for( std::size_t i = E.find( "part '" ); i != std::string::npos; i = E.find( "part '", i + 1 ) )
+                if( const auto e = E.find( '\'', i + 6 ); e != std::string::npos ) Out.insert( E.substr( i + 6, e - i - 6 ) );
+        return Out;
+    }
+
     // The parameters a part's size, place, turn, arguments, copies and groups are worked out from, through the Value formulas too
     inline std::set<std::string> ParamsOf( const source& S, std::size_t iPart )
     {

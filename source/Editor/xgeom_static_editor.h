@@ -309,6 +309,13 @@ namespace xgeom_static_editor
         parts_param_cmd m_SetPartsParam{ m_Undo, m_Document };
         ImVec2          m_PartsPicture = {};        // the size of the preview's picture when it was last drawn, for PickPart
         parts_pick_cmd  m_PickPart{ m_Undo, [this](float U, float V) { return PickPartAt(U, V); } };
+        xeditor::lambda_query_cmd m_PartsMistakes{ m_Undo, "PartsMistakes", "What the checks say about the model of a parts file as the sliders stand, and the parts drawn in red. Usage: PartsMistakes", [this]() -> std::string
+        {
+            if (!m_Document.m_pDescriptor) return "PartsMistakes: nothing loaded";
+            auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
+            if (!parts_panel::IsParts(Desc.m_ImportAsset)) return "PartsMistakes: this model is not made from a parts file";
+            return m_Parts.Mistakes(Desc);
+        } };
         xmath::fmat4 PartsL2W() const noexcept { return xeditor::transform_gizmo::Matrix(xeditor::transform_gizmo::PreOf(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_PreTranslation)); }
         std::string PickPartAt(float U, float V) noexcept
         {
