@@ -86,6 +86,19 @@ namespace xparts_writer
         return Words;
     }
 
+    // What the checker says besides, about a file that is good or not: warnings (worth correcting, the file is accepted with them)
+    // and remarks (nothing to do), one a line. Three weights: errors stop a file, warnings ask once, remarks only tell.
+    inline std::string Notes( const std::filesystem::path& File, bool& bWarnings ) noexcept
+    {
+        xparts::source S; bWarnings = false;
+        if( !xparts::Load( S, File.wstring() ).empty() ) return {};
+        const auto M = xparts::Evaluate( S );
+        std::string Words;
+        for( auto& E : M.m_Warnings ) { Words += "- warning: " + E + "\n"; bWarnings = true; }
+        for( auto& E : M.m_Remarks )  Words += "- remark: " + E + "\n";
+        return Words;
+    }
+
     struct job
     {
         enum class state { idle, writing, preview, failed, cancelled };
@@ -97,8 +110,12 @@ namespace xparts_writer
         std::wstring    m_Dir;                      // this job's own folder under the temp folder it was given
         std::string     m_Page, m_Sentence, m_Current;
         std::string     m_Answer, m_Words;          // the last answer's file text, and what the checker said about it
+        std::string     m_Notes;                    // the checker's warnings and remarks about the last answer (it is accepted with them)
+        bool            m_bAskedForWarnings = false;// a good file with warnings gets one more round, once, to correct them
         std::string     m_Status;                   // one line for the tab's bottom
         std::wstring    m_Candidate;                // preview: the good file, in m_Dir
+        std::wstring    m_Good;                     // a good file with warnings, kept while one more round tries to correct them
+        std::string     m_GoodNotes;
         HANDLE          m_hProcess = nullptr, m_hJob = nullptr;
 
         ~job() noexcept { Kill(); }
@@ -112,7 +129,7 @@ namespace xparts_writer
             if( Sentence.find_first_not_of( " \t\r\n" ) == std::string::npos ) { Error = "say in words what the model is"; return false; }
             Kill();
             m_Settings = S; m_Page = std::move( Page ); m_Sentence = std::move( Sentence ); m_Current = std::move( Current );
-            m_Answer.clear(); m_Words.clear(); m_Candidate.clear(); m_Round = 0; m_Start = Now();
+            m_Answer.clear(); m_Words.clear(); m_Notes.clear(); m_Good.clear(); m_GoodNotes.clear(); m_bAskedForWarnings = false; m_Candidate.clear(); m_Round = 0; m_Start = Now();
             std::error_code Ec;
             m_Dir = ( std::filesystem::path( TempDir ) / std::format( L"parts_writer_{}_{}", GetCurrentProcessId(), GetTickCount64() ) ).wstring();
             std::filesystem::create_directories( m_Dir, Ec );
@@ -147,12 +164,26 @@ namespace xparts_writer
                 const auto File = RoundFile( L"model.xparts" );
                 WriteAll( File, m_Answer );
                 m_Words = Check( File );
+                bool bWarnings = false; m_Notes = Notes( File, bWarnings );
+                if( m_Words.empty() && bWarnings && !m_bAskedForWarnings && m_Round < m_Settings.m_Rounds )
+                {
+                    m_bAskedForWarnings = true; m_Good = File.wstring(); m_GoodNotes = m_Notes;      // one more round for the warnings; this file stays the fallback
+                    std::string Error;
+                    if( StartRound( Error ) ) return false;
+                }
                 if( m_Words.empty() )
                 {
                     m_Candidate = File.wstring(); m_State = state::preview;
                     m_Status = std::format( "written in {} round{}, {:.0f} s; Accept puts it into the project", m_Round, m_Round == 1 ? "" : "s", Now() - m_Start );
+                    if( !m_Notes.empty() ) m_Status += "\nThe checker also says:\n" + m_Notes;
                     return true;
                 }
+            }
+            if( !m_Good.empty() )
+            {
+                m_Candidate = m_Good; m_Notes = m_GoodNotes; m_State = state::preview;
+                m_Status = std::format( "written in {} rounds, {:.0f} s; Accept puts it into the project\nThe checker also says:\n{}", m_Round, Now() - m_Start, m_Notes );
+                return true;
             }
             if( m_Round >= m_Settings.m_Rounds )
             {
@@ -253,7 +284,9 @@ namespace xparts_writer
             if( m_Round > 1 )
             {
                 R += "\r\n=== YOUR LAST ANSWER ===\r\n" + ( m_Answer.empty() ? std::string( "(no parts file)\r\n" ) : m_Answer );
-                R += "\r\n=== THE CHECKER SAID ABOUT IT (correct these and answer with the whole file again) ===\r\n" + m_Words;
+                if( !m_Words.empty() ) R += "\r\n=== THE CHECKER SAID ABOUT IT (correct these and answer with the whole file again) ===\r\n" + m_Words;
+                else                   R += "\r\n=== THE CHECKER ACCEPTS IT (answer with the whole file again, with each warning below corrected; if a warning is what is wanted, answer with the same file) ===\r\n";
+                if( !m_Notes.empty() ) R += "\r\n=== THE CHECKER ALSO SAID (a warning is worth correcting, a remark needs nothing) ===\r\n" + m_Notes;
             }
             return R;
         }

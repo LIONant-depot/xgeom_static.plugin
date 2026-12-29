@@ -140,7 +140,10 @@ namespace xparts
     struct model
     {
         std::vector<hinge_at>       m_Hinges;
-        std::vector<std::string>    m_Errors;       // empty = the file is good
+        // The checker's messages come in three weights. One list a weight; a message keeps its words whichever view shows it.
+        std::vector<std::string>    m_Errors;       // stops the model: empty = the file is good, and only then is a model made
+        std::vector<std::string>    m_Warnings;     // probably a mistake, and the model is made all the same (a parameter nothing uses)
+        std::vector<std::string>    m_Remarks;      // may be meant (a part hidden inside another)
         std::vector<solid>          m_Solids;
         box                         m_Box;
         std::size_t                 m_nTriangles = 0;
@@ -521,6 +524,34 @@ namespace xparts
             Values[V.m_Name] = v;
         }
         for( auto& [Name, v] : Sliders ) if( !std::any_of( S.m_Params.begin(), S.m_Params.end(), [&]( auto& P ){ return P.m_Name == Name; } ) ) Bad( std::format( "'{}' is not a parameter of this model", Name ) );
+
+        // A warning: a parameter or a value whose name stands in no formula of the file. It changes nothing, which is seldom meant
+        // (a board was deleted and its slider stayed). The value 'colliders' is read by the collision shapes, not by a formula.
+        {
+            std::set<std::string> Used;
+            auto Names = [&]( const std::string& Text )
+            {
+                for( std::size_t i = 0; i < Text.size(); )
+                {
+                    const unsigned char c = static_cast<unsigned char>( Text[i] );
+                    if( !( std::isalpha( c ) || c == '_' ) ) { ++i; continue; }
+                    std::size_t j = i; while( j < Text.size() && ( std::isalnum( static_cast<unsigned char>( Text[j] ) ) || Text[j] == '_' ) ) ++j;
+                    Used.insert( Text.substr( i, j - i ) ); i = j;
+                }
+            };
+            auto Names3 = [&]( const text3& T ) { for( auto& t : T ) Names( t ); };
+            Names3( S.m_Size );
+            for( auto& V : S.m_Values )   Names( V.m_Formula );
+            for( auto& P : S.m_Profiles ) { Names( P.m_R ); Names( P.m_Y ); }
+            for( auto& P : S.m_Paths )    Names3( P.m_Point );
+            for( auto& P : S.m_Parts )    { Names3( P.m_Size ); Names3( P.m_Pos ); Names3( P.m_Rot ); }
+            for( auto& A : S.m_Args )     Names( A.m_Value );
+            for( auto& R : S.m_Repeats )  { Names( R.m_Count ); Names3( R.m_Step ); Names( R.m_Turn ); }
+            for( auto& H : S.m_Hinges )   { Names3( H.m_At ); Names( H.m_Angle ); Names( H.m_Min ); Names( H.m_Max ); }
+            for( auto& G : S.m_Groups )   { Names3( G.m_Pos ); Names( G.m_Count ); Names3( G.m_Step ); Names( G.m_Turn ); }
+            for( auto& P : S.m_Params ) if( !Used.count( P.m_Name ) ) M.m_Warnings.push_back( std::format( "parameter '{}' changes nothing: no formula in the file uses it", P.m_Name ) );
+            for( auto& V : S.m_Values ) if( !Used.count( V.m_Name ) && V.m_Name != "colliders" ) M.m_Warnings.push_back( std::format( "value '{}' changes nothing: no formula in the file uses it", V.m_Name ) );
+        }
 
         static const char* const axis_v[3] = { "X", "Y", "Z" };
         // -> false when a formula is bad; says where
@@ -980,13 +1011,15 @@ namespace xparts
             if( M.m_Box.m_Min[1] < -touch_tolerance_v ) Bad( std::format( "the model goes {:.3f} m below the floor (Y = 0)", -M.m_Box.m_Min[1] ) );
         }
 
-        // Check 3: nothing is hidden inside a box, also a box that is turned: every corner of the part lies in it.
+        // Check 3: a part hidden inside a box, also a box that is turned: every corner of the part lies in it.
         // Only a solid box hides: what is inside glass is seen (a handle in a glass case).
+        // A remark, not a mistake: it may be meant (a copy made a moment ago and not yet moved, something for an opened door to show),
+        // so the model is made. Whoever writes a file, a person or an AI, is still told.
         {
             auto In = []( const solid& A, const solid& B ) { for( auto& Co : A.m_Corners ) if( !B.m_Boxes[0].Holds( Co.m_Pos, touch_tolerance_v ) ) return false; return true; };
             for( std::size_t i = 0; i < M.m_Solids.size(); ++i ) for( std::size_t j = 0; j < M.m_Solids.size(); ++j )
                 if( i != j && M.m_Solids[j].m_isBox && !M.m_Solids[j].m_bSeeThrough && In( M.m_Solids[i], M.m_Solids[j] ) && !( M.m_Solids[i].m_isBox && In( M.m_Solids[j], M.m_Solids[i] ) && i < j ) )
-                    Bad( std::format( "part '{}' is hidden inside '{}': nobody can see it", M.m_Solids[i].m_Name, M.m_Solids[j].m_Name ) );
+                    M.m_Remarks.push_back( std::format( "part '{}' is hidden inside '{}': nobody can see it", M.m_Solids[i].m_Name, M.m_Solids[j].m_Name ) );
         }
 
         // Check 4: the promised size and the triangle budget

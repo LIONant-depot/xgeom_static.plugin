@@ -309,6 +309,11 @@ namespace xgeom_static_editor
                 ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.4f, 1.0f));
                 for (auto& E : Now.m_Errors) ImGui::TextWrapped("%s", E.c_str());
                 ImGui::PopStyleColor();
+                // Three weights: red stops the model, amber is worth correcting, grey only tells
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.78f, 0.3f, 1.0f));
+                for (auto& E : Now.m_Warnings) ImGui::TextWrapped("%s", E.c_str());
+                ImGui::PopStyleColor();
+                for (auto& E : Now.m_Remarks) { ImGui::PushTextWrapPos(0.0f); ImGui::TextDisabled("%s", E.c_str()); ImGui::PopTextWrapPos(); }
                 if (Now.m_Errors.empty() && m_bLive)
                     ImGui::TextDisabled("%.2f x %.2f x %.2f m    %zu triangles", Now.m_Box.m_Max[0] - Now.m_Box.m_Min[0], Now.m_Box.m_Max[1] - Now.m_Box.m_Min[1]
                                         , Now.m_Box.m_Max[2] - Now.m_Box.m_Min[2], Now.m_nTriangles);
@@ -397,11 +402,13 @@ namespace xgeom_static_editor
         {
             if (!m_Why.empty()) return m_Why;
             const auto& Now = Whole(Desc);
-            if (Now.m_Errors.empty()) return "good";
+            // Three weights: the errors and the parts drawn in red; "good" when there is none. Warnings and remarks follow on lines of their own.
             std::string Out;
             for (auto& E : Now.m_Errors) { Out += E; Out += '\n'; }
-            Out += "drawn in red:";
-            for (auto& N : xparts::NamedParts(Now.m_Errors)) { Out += ' '; Out += N; }
+            if (Now.m_Errors.empty()) Out = "good";
+            else { Out += "drawn in red:"; for (auto& N : xparts::NamedParts(Now.m_Errors)) { Out += ' '; Out += N; } }
+            for (auto& E : Now.m_Warnings) { Out += "\nwarning: "; Out += E; }
+            for (auto& E : Now.m_Remarks)  { Out += "\nremark: ";  Out += E; }
             return Out;
         }
 
@@ -425,15 +432,18 @@ namespace xgeom_static_editor
             if (!m_Why.empty()) return;
             const auto& Now   = Whole(Desc);
             const auto  Wrong = xparts::NamedParts(Now.m_Errors);       // the parts and copies a mistake names: red, so the eye finds them
-            if (iPart < 0 && Wrong.empty()) return;
+            auto        Noted = xparts::NamedParts(Now.m_Warnings);     // the ones a warning or a remark names: amber, a lighter weight
+            for (auto& N : xparts::NamedParts(Now.m_Remarks)) Noted.insert(N);
+            if (iPart < 0 && Wrong.empty() && Noted.empty()) return;
             DL.PushClipRect(Min, ImVec2(Min.x + Size.x, Min.y + Size.y), true);
             // Without the draw list's smoothed edges: a see-through fill smoothed on each triangle shows a line where two of them meet
             const auto Flags = DL.Flags; DL.Flags &= ~ImDrawListFlags_AntiAliasedFill;
             for (auto& S : Now.m_Solids)
             {
                 const bool bWrong = Wrong.count(S.m_Name) || (static_cast<std::size_t>(S.m_iPart) < m_Source.m_Parts.size() && Wrong.count(m_Source.m_Parts[S.m_iPart].m_Name));
-                if (!bWrong && S.m_iPart != iPart) continue;
-                const ImU32 Color = bWrong ? IM_COL32(255, 45, 30, 150) : IM_COL32(255, 205, 60, 90);
+                const bool bNoted = !bWrong && (Noted.count(S.m_Name) || (static_cast<std::size_t>(S.m_iPart) < m_Source.m_Parts.size() && Noted.count(m_Source.m_Parts[S.m_iPart].m_Name)));
+                if (!bWrong && !bNoted && S.m_iPart != iPart) continue;
+                const ImU32 Color = bWrong ? IM_COL32(255, 45, 30, 150) : S.m_iPart == iPart ? IM_COL32(255, 205, 60, 90) : IM_COL32(255, 150, 40, 110);
                 for (auto& T : S.m_Triangles)
                     if (parts_raster::tri Out{}; OnPicture(S, T, W2C, Eye, L2W, Size, Out))
                         DL.AddTriangleFilled(ImVec2(Min.x + Out.m_X[0], Min.y + Out.m_Y[0]), ImVec2(Min.x + Out.m_X[1], Min.y + Out.m_Y[1]), ImVec2(Min.x + Out.m_X[2], Min.y + Out.m_Y[2]), Color);

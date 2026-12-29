@@ -151,6 +151,9 @@ namespace xgeom_static_compiler
                     else LogMessage(xresource_pipeline::msg_type::WARNING, std::format("The descriptor sets the parameter '{}' but the parts file has none of that name: skipped", P.m_Name));
                 }
                 const auto Model = xparts::Evaluate(Source, Sliders);
+                // Three weights: an error stops the compile, a warning and a remark only go into the log
+                for ( auto& E : Model.m_Warnings ) LogMessage(xresource_pipeline::msg_type::WARNING, std::format("{}: {}", Source.m_Name, E));
+                for ( auto& E : Model.m_Remarks )  LogMessage(xresource_pipeline::msg_type::INFO,    std::format("{}: {}", Source.m_Name, E));
                 if ( not Model.m_Errors.empty() )
                 {
                     for ( auto& E : Model.m_Errors ) LogMessage(xresource_pipeline::msg_type::ERROR, std::format("{}: {}", Source.m_Name, E));

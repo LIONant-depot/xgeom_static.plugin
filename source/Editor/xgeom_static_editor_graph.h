@@ -128,7 +128,7 @@ namespace xgeom_static_editor::graph_tab
 
     // Text: the parts file as it is on disk. Picked: the part lit in the picture ("" for none); SetPicked lights another.
     // Checker: what the checker says about the file now ("" when good). Run: runs a command of this editor.
-    inline void Draw(state& S, const std::string& Text, const std::string& Picked, const std::function<void(const std::string&)>& SetPicked, const std::string& Checker, const run_fn& Run) noexcept
+    inline void Draw(state& S, const std::string& Text, const std::string& Picked, const std::function<void(const std::string&)>& SetPicked, const std::string& Checker, const std::string& Notes, const run_fn& Run) noexcept
     {
         pe::doc D; D.Parse(Text);
         const std::string Rev = D.Revision();
@@ -139,6 +139,7 @@ namespace xgeom_static_editor::graph_tab
         ImGui::SameLine();
         if (!S.m_Reply.empty())     ImGui::TextColored(ImVec4(1.0f, 0.62f, 0.25f, 1), "%s", S.m_Reply.c_str());
         else if (!Checker.empty())  ImGui::TextColored(ImVec4(1.0f, 0.62f, 0.25f, 1), "%s", Checker.substr(0, Checker.find('\n')).c_str());
+        else if (!Notes.empty())    ImGui::TextColored(Notes.rfind("- warning", 0) == 0 ? ImVec4(1.0f, 0.78f, 0.3f, 1) : ImVec4(0.62f, 0.62f, 0.62f, 1), "%s", Notes.substr(2, Notes.find('\n') - 2).c_str());
         else                        ImGui::TextDisabled("Click a part: its card below says why it has its size. Right drag pans, the wheel zooms, Home resets.");
 
         const std::string Key = std::format("{}|{}|{}", Rev, S.m_bAll ? 1 : 0, ImGui::GetFontSize());

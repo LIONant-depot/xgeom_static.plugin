@@ -437,7 +437,7 @@ namespace xgeom_static_editor
         }
         // The Graph panel: the file read again only when it changed on disk (its time), the checker asked with it
         graph_tab::state                m_Graph;
-        std::string                     m_GraphText, m_GraphChecker;
+        std::string                     m_GraphText, m_GraphChecker, m_GraphNotes;      // (notes: warnings and remarks about a good file)
         std::filesystem::file_time_type m_GraphTime{};
         void DrawPartsGraph() noexcept
         {
@@ -446,10 +446,10 @@ namespace xgeom_static_editor
             std::error_code Ec;
             if (const auto Time = std::filesystem::last_write_time(Path, Ec); Ec || Time != m_GraphTime || m_GraphText.empty())
             {
-                m_GraphTime = Time; m_GraphText = xparts_writer::ReadAll(Path); m_GraphChecker = xparts_writer::Check(Path);
+                m_GraphTime = Time; m_GraphText = xparts_writer::ReadAll(Path); m_GraphChecker = xparts_writer::Check(Path); m_GraphNotes.clear(); if (m_GraphChecker.empty()) { bool bWarnings = false; m_GraphNotes = xparts_writer::Notes(Path, bWarnings); }
             }
             if (m_GraphText.empty()) { ImGui::TextDisabled("The parts file is empty or cannot be read."); return; }
-            graph_tab::Draw(m_Graph, m_GraphText, m_Parts.m_Picked, [this](const std::string& Name) { m_Parts.SetPicked(Name); }, m_GraphChecker,
+            graph_tab::Draw(m_Graph, m_GraphText, m_Parts.m_Picked, [this](const std::string& Name) { m_Parts.SetPicked(Name); }, m_GraphChecker, m_GraphNotes,
                 [this](const std::string& Line) { return m_Undo.Execute(Line); });
         }
         // After an edit or its Undo the model is made again. The wish stays until a compile was really queued for it (asked again
@@ -469,8 +469,9 @@ namespace xgeom_static_editor
         xeditor::lambda_query_cmd m_PartsEditInfo{ m_Undo, "PartsEditInfo", "What the last PartsEdit did (the lines it changed), and what the checker says about the file now. Usage: PartsEditInfo", [this]() -> std::string
         {
             std::wstring Path; if (const std::string Why = PartsFileOf(Path); !Why.empty()) return "PartsEditInfo: " + Why;
-            const std::string Checker = xparts_writer::Check(Path);
-            return std::format("PartsEditInfo: {}. The model: {}. The checker: {}", m_Edit.m_Last.empty() ? std::string("no edit yet") : m_Edit.m_Last, m_Edit.m_bCompile ? std::string("waiting to be made again") : m_Edit.m_Compile.empty() ? std::string("as it was") : m_Edit.m_Compile, Checker.empty() ? std::string("good") : "\n" + Checker);
+            std::string Checker = xparts_writer::Check(Path);
+            if (bool bWarnings = false; Checker.empty()) { if (const std::string N = xparts_writer::Notes(Path, bWarnings); !N.empty()) Checker = "good, and it also says:\n" + N; }
+            return std::format("PartsEditInfo: {}. The model: {}. The checker: {}", m_Edit.m_Last.empty() ? std::string("no edit yet") : m_Edit.m_Last, m_Edit.m_bCompile ? std::string("waiting to be made again") : m_Edit.m_Compile.empty() ? std::string("as it was") : m_Edit.m_Compile, Checker.empty() ? std::string("good") : Checker.rfind("good", 0) == 0 ? Checker : "\n" + Checker);
         } };
         xeditor::lambda_query_cmd m_PartsRevision{ m_Undo, "PartsRevision", "The revision of the model's parts file: a short name for its bytes as they are now, for PartsEdit -Rev. Usage: PartsRevision", [this]() -> std::string
         {
