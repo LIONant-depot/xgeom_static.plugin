@@ -60,6 +60,9 @@ namespace xparts
     struct arg    { std::string m_Part, m_Name, m_Value; };
     struct repeat { std::string m_Part, m_Count; text3 m_Step; std::string m_Turn; };
     struct group  { std::string m_Name, m_Parts; text3 m_Pos; std::string m_Count; text3 m_Step; std::string m_Turn; };
+    // Parts that hang on a hinge: written as they are with the hinge at 0 degrees, then turned together by Angle round the Axis through At.
+    // Min and Max are how far it may turn (for a game that opens it while playing)
+    struct hinge  { std::string m_Name, m_Parts; text3 m_At; std::string m_Axis, m_Angle, m_Min, m_Max; };
     struct source
     {
         std::string                 m_Name;
@@ -75,6 +78,7 @@ namespace xparts
         std::vector<part>           m_Parts;
         std::vector<arg>            m_Args;
         std::vector<repeat>         m_Repeats;
+        std::vector<hinge>          m_Hinges;
         std::vector<group>          m_Groups;
     };
 
@@ -85,6 +89,31 @@ namespace xparts
         bool Touches( const box& B ) const { for( int a = 0; a < 3; ++a ) if( m_Min[a] > B.m_Max[a] + touch_tolerance_v || B.m_Min[a] > m_Max[a] + touch_tolerance_v ) return false; return true; }
         bool Inside( const box& B )  const { for( int a = 0; a < 3; ++a ) if( m_Min[a] < B.m_Min[a] - touch_tolerance_v || m_Max[a] > B.m_Max[a] + touch_tolerance_v ) return false; return true; }
     };
+    // A box that may be turned: its middle, the three directions of its sides (each of length 1) and half of each side
+    struct obox
+    {
+        vec3 m_C = {}; std::array<vec3, 3> m_Axis = { vec3{ 1, 0, 0 }, vec3{ 0, 1, 0 }, vec3{ 0, 0, 1 } }; vec3 m_Half = {};
+        static float D( const vec3& A, const vec3& B ) { return A[0] * B[0] + A[1] * B[1] + A[2] * B[2]; }
+        bool Holds( const vec3& P, float Tol ) const { const vec3 d{ P[0] - m_C[0], P[1] - m_C[1], P[2] - m_C[2] }; for( int a = 0; a < 3; ++a ) if( std::abs( D( d, m_Axis[a] ) ) > m_Half[a] + Tol ) return false; return true; }
+        // Two boxes touch unless a direction keeps them apart: the three sides of each and the nine crosses of a side of each
+        bool Touches( const obox& B, float Tol ) const
+        {
+            const vec3 t{ B.m_C[0] - m_C[0], B.m_C[1] - m_C[1], B.m_C[2] - m_C[2] };
+            auto Apart = [&]( const vec3& L )
+            {
+                const float l2 = D( L, L ); if( l2 < 1e-10f ) return false;
+                float ra = 0, rb = 0; for( int a = 0; a < 3; ++a ) { ra += m_Half[a] * std::abs( D( m_Axis[a], L ) ); rb += B.m_Half[a] * std::abs( D( B.m_Axis[a], L ) ); }
+                return std::abs( D( t, L ) ) > ra + rb + Tol * std::sqrt( l2 );
+            };
+            for( int a = 0; a < 3; ++a ) if( Apart( m_Axis[a] ) || Apart( B.m_Axis[a] ) ) return false;
+            for( int a = 0; a < 3; ++a ) for( int b = 0; b < 3; ++b )
+            {
+                const vec3& X = m_Axis[a]; const vec3& Y = B.m_Axis[b];
+                if( Apart( { X[1] * Y[2] - X[2] * Y[1], X[2] * Y[0] - X[0] * Y[2], X[0] * Y[1] - X[1] * Y[0] } ) ) return false;
+            }
+            return true;
+        }
+    };
     struct corner { vec3 m_Pos, m_Normal; bool m_isWrapped = false; float m_U = 0, m_V = 0; };     // m_isWrapped: on a round side; m_U, m_V are metres round it and along it, for the texture
 
     // One solid of the finished model: a part, or one of its copies
@@ -93,15 +122,20 @@ namespace xparts
         std::string                 m_Name;
         std::int32_t                m_iPart     = 0;
         std::int32_t                m_iMaterial = 0;
-        bool                        m_isPlainBox = false;       // a box that is not turned: other parts can be hidden inside it
+        bool                        m_isPlainBox = false;       // a box that is not turned
+        bool                        m_isBox      = false;       // a box, turned or not: other parts can be hidden inside it
+        std::int32_t                m_iHinge     = -1;          // the hinge of model::m_Hinges it hangs on, or -1
         std::vector<corner>         m_Corners;
         std::vector<std::array<std::int32_t, 3>> m_Triangles;
         box                         m_Box;                      // all of it
-        std::vector<box>            m_Pieces;                   // what it touches with: a tube has one a stretch, everything else one
+        std::vector<box>            m_Pieces;                   // a tube has one a stretch, everything else one (not turned with the part: see m_Boxes)
+        std::vector<obox>           m_Boxes;                    // what it touches with: the box round the part, turned with it; a tube has one a stretch
         vec3                        m_EndA = {}, m_EndB = {};   // the middle of its underside and of its top as it was made (a tube: its first and last point), where they are now
     };
+    struct hinge_at { std::string m_Name; vec3 m_At = {}; int m_Axis = 1; float m_Angle = 0, m_Min = 0, m_Max = 0; };     // a hinge worked out: where, round which axis (0 X, 1 Y, 2 Z), how far it is turned and may turn
     struct model
     {
+        std::vector<hinge_at>       m_Hinges;
         std::vector<std::string>    m_Errors;       // empty = the file is good
         std::vector<solid>          m_Solids;
         box                         m_Box;
@@ -544,6 +578,33 @@ namespace xparts
             }
         }
 
+        // Hinges: parts written as they are at 0 degrees, turned together round a line. A part hangs on one hinge at most.
+        std::map<std::string, int> HingeOf;                     // a part's name -> its hinge in M.m_Hinges
+        {
+            std::set<std::string> Seen;
+            for( auto& H : S.m_Hinges )
+            {
+                const std::string Where = std::format( "hinge '{}'", H.m_Name );
+                if( H.m_Name.empty() || !Seen.insert( H.m_Name ).second ) { Bad( std::format( "{}: a hinge needs a name of its own", Where ) ); continue; }
+                hinge_at A; A.m_Name = H.m_Name;
+                A.m_Axis = H.m_Axis == "x" ? 0 : H.m_Axis == "y" ? 1 : H.m_Axis == "z" ? 2 : -1;
+                if( A.m_Axis < 0 ) { Bad( std::format( "{}: Axis '{}' is not x, y or z (the line it turns round goes through At and points along that axis)", Where, H.m_Axis ) ); continue; }
+                const bool Good = Three( H.m_At, A.m_At, Where + ", At" ) & Number( H.m_Angle, A.m_Angle, Where + ", Angle" ) & Number( H.m_Min, A.m_Min, Where + ", Min" ) & Number( H.m_Max, A.m_Max, Where + ", Max" );
+                if( !Good ) continue;
+                if( A.m_Min > A.m_Max ) { Bad( std::format( "{}: Min {} is above Max {}", Where, A.m_Min, A.m_Max ) ); continue; }
+                if( A.m_Angle < A.m_Min - 1e-3f || A.m_Angle > A.m_Max + 1e-3f ) { Bad( std::format( "{}: Angle \"{}\" is {} degrees, outside what it may turn, {} to {}", Where, H.m_Angle, A.m_Angle, A.m_Min, A.m_Max ) ); continue; }
+                const auto Names = Words( H.m_Parts );
+                if( Names.empty() ) Bad( std::format( "{}: Parts names no part", Where ) );
+                for( auto& N : Names )
+                {
+                    if( !PartIndex.count( N ) ) Bad( std::format( "{}: Parts names '{}', which is not a part", Where, N ) );
+                    else if( HingeOf.count( N ) ) Bad( std::format( "{}: part '{}' already hangs on another hinge; a part can hang on one", Where, N ) );
+                    else HingeOf[N] = int( M.m_Hinges.size() );
+                }
+                M.m_Hinges.push_back( A );
+            }
+        }
+
         std::map<std::string, std::vector<int>> ByPart;         // a part's name -> its solids
 
         for( std::size_t iPart = 0; iPart < S.m_Parts.size(); ++iPart )
@@ -753,8 +814,12 @@ namespace xparts
                 So.m_Name       = nAll == 1 ? P.m_Name : std::format( "{}.{}", P.m_Name, i );
                 So.m_iPart      = int(iPart);
                 So.m_iMaterial  = iMaterial;
-                const bool isTurned = C.m_Rot[0] != 0 || C.m_Rot[1] != 0 || C.m_Rot[2] != 0 || std::fmod( std::abs( C.m_TurnY + G.m_Turn ), 180.0f ) != 0;
+                const hinge_at* pHinge = HingeOf.count( P.m_Name ) ? &M.m_Hinges[HingeOf[P.m_Name]] : nullptr;
+                vec3 HingeDeg = { 0, 0, 0 }; if( pHinge ) HingeDeg[pHinge->m_Axis] = pHinge->m_Angle;
+                So.m_iHinge     = pHinge ? HingeOf[P.m_Name] : -1;
+                const bool isTurned = C.m_Rot[0] != 0 || C.m_Rot[1] != 0 || C.m_Rot[2] != 0 || std::fmod( std::abs( C.m_TurnY + G.m_Turn ), 180.0f ) != 0 || ( pHinge && std::fmod( std::abs( pHinge->m_Angle ), 180.0f ) != 0 );
                 So.m_isPlainBox = P.m_Shape == "box" && !isTurned;
+                So.m_isBox      = P.m_Shape == "box";
                 const int nFlips = int(C.m_Flip[0]) + int(C.m_Flip[1]) + int(C.m_Flip[2]);
 
                 // A point of the shape -> where it is in the model: turned, turned with its copy, put in place, mirrored
@@ -764,6 +829,7 @@ namespace xparts
                     V = details::Turn( V, { 0, C.m_TurnY, 0 } );
                     if( !isDirection ) V = Add( V, C.m_Pos );
                     for( int a = 0; a < 3; ++a ) if( C.m_Flip[a] ) V[a] = -V[a];
+                    if( pHinge ) V = isDirection ? details::Turn( V, HingeDeg ) : Add( pHinge->m_At, details::Turn( Sub( V, pHinge->m_At ), HingeDeg ) );      // it hangs on a hinge: turned round the hinge's line
                     if( !isDirection ) V = Add( V, G.m_Off );
                     V = details::Turn( V, { 0, G.m_Turn, 0 } );
                     return V;
@@ -774,13 +840,21 @@ namespace xparts
                 So.m_EndA = Place( EndA, false ); So.m_EndB = Place( EndB, false );
                 So.m_Box = { So.m_Corners[0].m_Pos, So.m_Corners[0].m_Pos };
                 for( auto& Co : So.m_Corners ) So.m_Box.Add( Co.m_Pos );
-                if( Mesh.m_Stretches.empty() ) So.m_Pieces.push_back( So.m_Box );
+                if( Mesh.m_Stretches.empty() )
+                {
+                    So.m_Pieces.push_back( So.m_Box );
+                    // The box round the part as it was made, turned and placed with it
+                    So.m_Boxes.push_back( { Place( { 0, 0, 0 }, false ), { Place( { 1, 0, 0 }, true ), Place( { 0, 1, 0 }, true ), Place( { 0, 0, 1 }, true ) }, Mul( Size, 0.5f ) } );
+                }
                 else for( auto& St : Mesh.m_Stretches )
                 {
                     const vec3 A = Place( St[0], false ), B = Place( St[1], false ); const float r = Size[0] * 0.5f;
                     box Bx{ A, A }; Bx.Add( B );
                     for( int a = 0; a < 3; ++a ) { Bx.m_Min[a] -= r; Bx.m_Max[a] += r; }
                     So.m_Pieces.push_back( Bx );
+                    // A stretch: a box along it, as thick as the tube and reaching half a thickness past each end, as before
+                    const vec3 Along = Norm( Sub( B, A ) ); const vec3 Side = Norm( Cross( Along, std::abs( Along[1] ) < 0.9f ? vec3{ 0, 1, 0 } : vec3{ 1, 0, 0 } ) );
+                    So.m_Boxes.push_back( { Mul( Add( A, B ), 0.5f ), { Along, Side, Cross( Along, Side ) }, { Len( Sub( B, A ) ) * 0.5f + r, r, r } } );
                 }
                 ByPart[P.m_Name].push_back( int(M.m_Solids.size()) );
                 M.m_Solids.push_back( std::move( So ) );
@@ -793,7 +867,8 @@ namespace xparts
         M.m_Box = M.m_Solids[0].m_Box;
         for( auto& So : M.m_Solids ) { M.m_Box.Add( So.m_Box.m_Min ); M.m_Box.Add( So.m_Box.m_Max ); M.m_nTriangles += So.m_Triangles.size(); }
 
-        auto Touch = []( const solid& A, const solid& B ) { for( auto& a : A.m_Pieces ) for( auto& b : B.m_Pieces ) if( a.Touches( b ) ) return true; return false; };
+        // Touching is judged on the boxes round the parts, turned with them (so a leaning part must really reach its neighbour)
+        auto Touch = []( const solid& A, const solid& B ) { for( auto& a : A.m_Boxes ) for( auto& b : B.m_Boxes ) if( a.Touches( b, touch_tolerance_v ) ) return true; return false; };
         auto OnFloor = []( const solid& A ) { return std::abs( A.m_Box.m_Min[1] ) <= touch_tolerance_v; };
 
         // Check 1: the On statements
@@ -857,10 +932,13 @@ namespace xparts
             if( M.m_Box.m_Min[1] < -touch_tolerance_v ) Bad( std::format( "the model goes {:.3f} m below the floor (Y = 0)", -M.m_Box.m_Min[1] ) );
         }
 
-        // Check 3: nothing is hidden inside a box
-        for( std::size_t i = 0; i < M.m_Solids.size(); ++i ) for( std::size_t j = 0; j < M.m_Solids.size(); ++j )
-            if( i != j && M.m_Solids[j].m_isPlainBox && M.m_Solids[i].m_Box.Inside( M.m_Solids[j].m_Box ) && !( M.m_Solids[i].m_isPlainBox && M.m_Solids[j].m_Box.Inside( M.m_Solids[i].m_Box ) && i < j ) )
-                Bad( std::format( "part '{}' is hidden inside '{}': nobody can see it", M.m_Solids[i].m_Name, M.m_Solids[j].m_Name ) );
+        // Check 3: nothing is hidden inside a box, also a box that is turned: every corner of the part lies in it
+        {
+            auto In = []( const solid& A, const solid& B ) { for( auto& Co : A.m_Corners ) if( !B.m_Boxes[0].Holds( Co.m_Pos, touch_tolerance_v ) ) return false; return true; };
+            for( std::size_t i = 0; i < M.m_Solids.size(); ++i ) for( std::size_t j = 0; j < M.m_Solids.size(); ++j )
+                if( i != j && M.m_Solids[j].m_isBox && In( M.m_Solids[i], M.m_Solids[j] ) && !( M.m_Solids[i].m_isBox && In( M.m_Solids[j], M.m_Solids[i] ) && i < j ) )
+                    Bad( std::format( "part '{}' is hidden inside '{}': nobody can see it", M.m_Solids[i].m_Name, M.m_Solids[j].m_Name ) );
+        }
 
         // Check 4: the promised size and the triangle budget
         vec3 Promised = {};
@@ -995,6 +1073,17 @@ namespace xparts
                 || (Err = File.Field( "Turn",  S.m_Repeats[I].m_Turn  ))
                 ;
             }); Err ) return "the Repeat record: " + Text( Err );
+        if( File.getRecordName() == "Hinge" )
+        if( auto Err = File.Record( "Hinge", [&]( std::size_t& C, xerr& ){ S.m_Hinges.resize( C ); }, [&]( std::size_t I, xerr& Err )
+            {
+                   (Err = File.Field( "Name",  S.m_Hinges[I].m_Name  ))
+                || (Err = File.Field( "Parts", S.m_Hinges[I].m_Parts ))
+                || (Err = T3(         "At",    S.m_Hinges[I].m_At    ))
+                || (Err = File.Field( "Axis",  S.m_Hinges[I].m_Axis  ))
+                || (Err = File.Field( "Angle", S.m_Hinges[I].m_Angle ))
+                || (Err = File.Field( "Min",   S.m_Hinges[I].m_Min   ))
+                || (Err = File.Field( "Max",   S.m_Hinges[I].m_Max   ));
+            }); Err ) return "the Hinge record: " + Text( Err );
         if( File.getRecordName() == "Group" )
         if( auto Err = File.Record( "Group", [&]( std::size_t& C, xerr& ){ S.m_Groups.resize( C ); }, [&]( std::size_t I, xerr& Err )
             {
@@ -1073,6 +1162,11 @@ namespace xparts
         for( auto* p3 : { &P.m_Size, &P.m_Pos, &P.m_Rot } ) for( auto& F : *p3 ) Take( F );
         for( auto& A : S.m_Args )    if( A.m_Part == P.m_Name ) Take( A.m_Value );
         for( auto& R : S.m_Repeats ) if( R.m_Part == P.m_Name ) { Take( R.m_Count ); for( auto& F : R.m_Step ) Take( F ); Take( R.m_Turn ); }
+        for( auto& H : S.m_Hinges )
+        {
+            bool In = false; for( auto& W : details::Words( H.m_Parts ) ) In |= W == P.m_Name;
+            if( In ) { for( auto& F : H.m_At ) Take( F ); Take( H.m_Angle ); }
+        }
         for( auto& G : S.m_Groups )
         {
             bool In = false; for( auto& W : details::Words( G.m_Parts ) ) In |= W == P.m_Name;
