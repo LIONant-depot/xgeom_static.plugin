@@ -17,6 +17,7 @@
 #include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_editor_preview.h"
 #include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_thumbnail.h"
 #include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_editor_parts.h"
+#include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_editor_words.h"
 #include "dependencies/xresource_pipeline_v2/source/editor/xresource_editor_resources.h"
 #include "plugins/xgeom_static.plugin/source/xgeom_static_xgpu_rsc_loader.cpp"      // the resource loader: compiled once, in the host's translation unit
 
@@ -293,7 +294,7 @@ namespace xgeom_static_editor
             AddPanel("Rendering Settings", dock::left,   [this] { m_SettingsInspector.Show(); });
             AddPanel("Preview",            dock::center, [this] { RenderPreview(); });
             AddPanel("Scene Hierarchy",    dock::left_bottom, [this] { RenderHierarchy(); });
-            AddPanel("Description",        dock::right,  [this] { DrawPartsParameters(); m_Import.DrawUnusedButton(); m_DescriptorInspector.Show(); });
+            AddPanel("Description",        dock::right,  [this] { (void)m_Words.m_Job.Poll(); DrawPartsParameters(); m_Import.DrawUnusedButton(); m_DescriptorInspector.Show(); });
 
             if (pDevice && m_Preview.Init(*pDevice)) ReloadResource();
         }
@@ -323,6 +324,99 @@ namespace xgeom_static_editor
             if (!parts_panel::IsParts(Desc.m_ImportAsset)) return "PartsCollision: this model is not made from a parts file";
             return m_Parts.CollisionAnswer(Desc);
         } };
+        // A model from words: the commands of the box (xgeom_static_editor_words.h). The writer runs outside the editor and is polled
+        // once a frame; what it wrote lies in the project's Cache\Temp until PartsAccept.
+        words_box       m_Words;
+        std::wstring    PartsFilePath(const xgeom_static::descriptor& Desc) const noexcept { return std::format(L"{}/{}", xresource_editor::g_LibMgr.m_ProjectPath, Desc.m_ImportAsset); }
+        words_text_cmd  m_PartsGenerate{ m_Undo, "PartsGenerate", "Writes a model from words: a new one, or a change to this model's parts file. It runs outside the editor (PartsWriterInfo says how far it is) and nothing is saved until PartsAccept. Usage: PartsGenerate -Words \"a workbench, 1.8 m, with a shelf\"",
+            { { "Words", "What the model is, or what to change, in plain words" } }, [this](const auto& Args) -> std::string
+        {
+            if (!m_Document.m_pDescriptor) return "PartsGenerate: nothing loaded";
+            if (!Args[0].first) return "PartsGenerate: -Words \"...\" says what the model is";
+            if (const auto Why = m_Words.WhyNot(); !Why.empty()) return "PartsGenerate: to generate: " + Why;
+            auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
+            if (!Desc.m_ImportAsset.empty() && !parts_panel::IsParts(Desc.m_ImportAsset)) return "PartsGenerate: this model is imported from a file that is not a parts file; make a new model for a written one";
+            const std::string Page = xparts_writer::ReadAll(m_Words.Page());
+            if (Page.empty()) return "PartsGenerate: the format page is empty or missing: " + words_box::Narrow(m_Words.Page());
+            const std::string Current = Desc.m_ImportAsset.empty() ? std::string{} : xparts_writer::ReadAll(PartsFilePath(Desc));
+            std::string Error;
+            if (!m_Words.m_Job.Start(m_Words.m_Settings, m_Document.m_TempDir, Page, Args[0].second, Current, Error)) return "PartsGenerate: " + Error;
+            return Current.empty() ? "PartsGenerate: writing a new model" : "PartsGenerate: writing a change to " + words_box::Narrow(Desc.m_ImportAsset);
+        } };
+        words_text_cmd  m_PartsWriterSettings{ m_Undo, "PartsWriterSettings", "The writer of PartsGenerate, for this editor (not saved, not undo steps); without arguments it says how they stand. Usage: PartsWriterSettings [-Command \"program arguments\"] [-Rounds 5] [-Timeout 180] [-Folder Assets\\Parts] [-Page file]. The command reads the request on its standard input and writes the file's text to its standard output",
+            { { "Command", "The writer's command line. Empty text: the environment's XLION_PARTS_WRITER" }, { "Rounds", "How often the writer may try, 1 to 10" }, { "Timeout", "Seconds one round may take, 5 to 900" },
+              { "Folder", "Where a new model's parts file is saved, inside the project" }, { "Page", "The format page the writer gets. Empty text: the plugin's own" } }, [this](const auto& Args) -> std::string
+        {
+            if (m_Words.m_Job.m_State == xparts_writer::job::state::writing && (Args[0].first || Args[1].first || Args[2].first || Args[4].first)) return "PartsWriterSettings: a model is being written; PartsDiscard stops it";
+            if (Args[1].first) { int N = 0; if (std::from_chars(Args[1].second.data(), Args[1].second.data() + Args[1].second.size(), N).ec != std::errc{} || N < 1 || N > 10) return "PartsWriterSettings: -Rounds takes 1 to 10"; m_Words.m_Settings.m_Rounds = N; }
+            if (Args[2].first) { float T = 0; if (std::from_chars(Args[2].second.data(), Args[2].second.data() + Args[2].second.size(), T).ec != std::errc{} || T < 5 || T > 900) return "PartsWriterSettings: -Timeout takes 5 to 900 seconds"; m_Words.m_Settings.m_TimeoutSeconds = T; }
+            if (Args[3].first)
+            {
+                const std::filesystem::path F(words_box::Wide(Args[3].second));
+                if (F.empty() || F.is_absolute() || Args[3].second.find("..") != std::string::npos) return "PartsWriterSettings: -Folder is a folder inside the project, such as Assets\\Parts";
+                m_Words.m_Folder = F.wstring();
+            }
+            if (Args[0].first) m_Words.m_Settings.m_Command = words_box::Wide(Args[0].second);
+            if (Args[4].first) m_Words.m_Page = words_box::Wide(Args[4].second);
+            const auto Why = m_Words.WhyNot();
+            return std::format("PartsWriterSettings: command '{}', rounds {}, timeout {:.0f} s, folder '{}', page '{}'{}", words_box::Narrow(xparts_writer::WriterOf(m_Words.m_Settings)), m_Words.m_Settings.m_Rounds,
+                m_Words.m_Settings.m_TimeoutSeconds, words_box::Narrow(m_Words.m_Folder), words_box::Narrow(m_Words.Page()), Why.empty() ? std::string{} : ". To generate: " + Why);
+        } };
+        xeditor::lambda_query_cmd m_PartsWriterInfo{ m_Undo, "PartsWriterInfo", "How far PartsGenerate is: idle, writing (round and seconds), preview (what was written, not yet saved), failed (what the checker still said). Usage: PartsWriterInfo", [this]() -> std::string
+        {
+            (void)m_Words.m_Job.Poll();
+            std::string Text = "PartsWriterInfo: " + m_Words.m_Job.Info();
+            if (m_Words.m_Job.m_State == xparts_writer::job::state::preview)
+            {   // what was written, in numbers: the parts and the sliders, as the reader works them out
+                xparts::source S;
+                if (xparts::Load(S, m_Words.m_Job.m_Candidate).empty())
+                {
+                    const auto M = xparts::Evaluate(S);
+                    Text += std::format(". '{}': {} parts, {} sliders, {} mistakes", S.m_Name, M.m_Solids.size(), S.m_Params.size(), M.m_Errors.size());
+                }
+            }
+            else if (m_Words.m_Job.m_State == xparts_writer::job::state::idle) { if (const auto Why = m_Words.WhyNot(); !Why.empty()) Text += ". To generate: " + Why; }
+            return Text;
+        } };
+        xeditor::lambda_query_cmd m_PartsDiscard{ m_Undo, "PartsDiscard", "Drops the model PartsGenerate wrote (nothing was saved), or stops the writer while it writes (the Cancel button). Usage: PartsDiscard", [this]() -> std::string
+        {
+            if (m_Words.m_Job.Cancel()) return "PartsDiscard: " + m_Words.m_Job.m_Status;
+            if (m_Words.m_Job.m_State == xparts_writer::job::state::idle) return "PartsDiscard: there is nothing to drop";
+            m_Words.m_Job.Discard();
+            return "PartsDiscard: " + m_Words.m_Job.m_Status;
+        } };
+        words_accept_cmd m_PartsAccept{ m_Undo, m_Document,
+            [this](const std::string& Name, std::wstring& Dest) -> std::string
+            {
+                if (!m_Document.m_pDescriptor) return "nothing loaded";
+                auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
+                if (parts_panel::IsParts(Desc.m_ImportAsset))
+                {
+                    if (!Name.empty()) return "this model has its parts file already; PartsAccept without -Name replaces it (one Undo puts it back)";
+                    Dest = PartsFilePath(Desc); return {};
+                }
+                if (!Desc.m_ImportAsset.empty()) return "this model is imported from a file that is not a parts file";
+                if (!words_box::GoodName(Name)) return "a new model needs -Name: letters, digits and _";
+                Dest = (std::filesystem::path(xresource_editor::g_LibMgr.m_ProjectPath) / m_Words.m_Folder / (words_box::Wide(Name) + L".xparts")).wstring();
+                std::error_code Ec;
+                if (std::filesystem::exists(Dest, Ec)) return "a parts file of that name is there already; take another -Name";
+                return {};
+            },
+            [this](const std::wstring& Dest) -> std::string
+            {
+                (void)m_Words.m_Job.Poll();
+                xparts_writer::job::accepted A; std::string Error;
+                if (!m_Words.m_Job.Accept(Dest, A, Error)) return Error;
+                auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
+                if (!parts_panel::IsParts(Desc.m_ImportAsset))
+                {   // a new model: it is made from the file from now on (the path as the descriptor keeps it: from the project's folder, as Assets\Parts\stool.xparts)
+                    std::error_code Ec;
+                    Desc.m_ImportAsset = std::filesystem::relative(Dest, xresource_editor::g_LibMgr.m_ProjectPath, Ec).wstring();
+                }
+                return {};
+            },
+            [this](const std::string& Text) { m_Words.m_Job.Reoffer(Text); } };
+
         xmath::fmat4 PartsL2W() const noexcept { return xeditor::transform_gizmo::Matrix(xeditor::transform_gizmo::PreOf(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_PreTranslation)); }
         std::string PickPartAt(float U, float V) noexcept
         {

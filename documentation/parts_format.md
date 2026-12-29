@@ -1,0 +1,333 @@
+# Writing a model as a parts file
+
+A parts file is a short text file that describes a model as a list of simple solid parts: boxes, cylinders, spheres, turned
+shapes, rings, wedges and tubes. A checker reads the file and either says GOOD, with the size of every part, or tells you in words what to correct.
+
+Units are metres. **Y is up. The floor is Y = 0.** X is left to right. Z is front to back, and **the front is +Z**. A part's `Pos` is its **centre**.
+
+## The file
+
+The file is a list of records. A record is a header line `[ Name : count ]`, a column line `{ Column:type ... }`, and then
+exactly `count` lines, one per item. Column types: `s` a text in double quotes, `f` a number, `d` a whole number, `sss` three
+texts. Columns are separated by spaces; lining them up is for your eyes only. Lines that begin with `//` are comments.
+
+The records come in the order of the table below, from top to bottom (`Parts`, `Param`, `Value`, `Material`, `Finish`,
+`Profile`, `Path`, `Part`, `Arg`, `Repeat`, `Hinge`, `Group`); a record in another place is not found, and the checker
+then complains about what should have been in it. `Parts`, `Param`, `Material` and `Part` are always there. `Value`, `Finish`, `Profile`, `Path`, `Arg`,
+`Repeat`, `Hinge` and `Group` are left out completely when the model has none. `Hinge` comes after `Repeat`, and `Group` comes last.
+
+| Record | Columns | What it is |
+|---|---|---|
+| `Parts` (always 1 line) | `Name:s Version:d Size:sss Triangles:d` | The model's name, the format's version (write 4), the size the whole must measure along X, Y, Z (formulas; "0" means not checked), and the most triangles it may have (0 = no limit) |
+| `Param` | `Name:s Value:f Min:f Max:f Step:f Help:s` | A number a person may change later with a slider. Use it in formulas by its name. `Step` says which values the slider stops at: `0` any value, `1` whole steps from `Min` (use it for every count: seats, legs, a 0 or 1 switch), `0.05` every 5 cm. A value that is not on a step is moved to the nearest one |
+| `Value` | `Name:s Formula:s` | A name for a formula, worked out once. Use it in other formulas by its name |
+| `Material` | `Name:s Path:s Size:f` (`Size` from version 3) | A short name for a material. `Path` is empty, or the name of one of the project's own material instances (one a person made, in the project's folders): the model then wears that material, with its textures. A name the project does not have, or has twice, is said in the editor and the `Finish` colour is used. `Size` is how many metres one repeat of the material's texture covers (1 in a file older than version 3) |
+| `Finish` | `Material:s Color:fff Rough:f Metal:f` (`Glow:f Opacity:f` after them from version 4) | Optional, right after `Material`: how a material looks. Colour as three numbers from 0 to 1 (red green blue, as picked on a screen), how rough from 0 (mirror) to 1 (chalk), how much metal from 0 to 1. One line per material at most; a material without one is left to the project |
+| `Profile` | `Name:s R:s Y:s` | The outline of a turned shape (`lathe`), one point a line; lines with the same Name make one outline |
+| `Path` | `Name:s Point:sss` | The centre line of a `tube`, one point a line; lines with the same Name make one path |
+| `Part` | `Name:s Shape:s Size:sss Pos:sss Rot:sss Mirror:s On:s Material:s` | One part |
+| `Arg` | `Part:s Name:s Value:s` | An extra value for one part; which ones exist depends on the shape |
+| `Repeat` | `Part:s Count:s Step:sss Turn:s` | Copies of one part |
+| `Hinge` | `Name:s Parts:s At:sss Axis:s Angle:s Min:s Max:s` | Parts that turn together round a line, like a door on its hinges |
+| `Group` | `Name:s Parts:s Pos:sss Count:s Step:sss Turn:s` | Several parts that are placed and repeated together as one thing |
+
+## Formulas
+
+Every text in `Size`, `Pos`, `Rot`, `Point`, `R`, `Y`, `Count`, `Step`, `Turn` and in an Arg's `Value` is a formula: numbers,
+parameter names, `+ - * /`, brackets, and `min(a, b)`, `max(a, b)`, `over(a, b)`, `abs(a)`, `floor(a)`, `round(a)`, `sqrt(a)`, `sin(a)`, `cos(a)`,
+`tan(a)` and `atan2(y, x)`. Angles are in degrees, going in and coming out. Example: `"height - top/2"`.
+A formula may start with a minus. There are no comparisons but one: `over(a, b)` is 1 when a is more than b, and 0
+otherwise. "A third pair of legs when the bench is longer than 1.6 m" is a count of `"2 + over(length, 1.6)"`. These names cannot be used for a parameter or a value, and neither can `i`.
+
+**Named values.** A line in `Value` gives a formula a name, so that you write it once: `"n" "round(shelves)"`, then
+`"gap" "(height - 0.2) / (n - 1)"`. A value may use the parameters and the values written above it. A slider can stop on
+any number between Min and Max, also 4.5: a parameter that counts things needs `round()` or `floor()`, best once, in a value.
+
+## A part
+
+- `Name`: your name for it. Names are used by `On`, `Arg` and `Repeat`.
+- `Shape`: one of the seven below.
+- `Size`: the part's own width (X), height (Y) and depth (Z), before it is turned.
+- `Pos`: where its centre is.
+- `Rot`: degrees it is turned round X, then round Y, then round Z, about its own centre. `"0" "0" "0"` for none.
+  Which way: a positive turn round X tips the part's top toward +Z (the front), a negative one toward the back. A positive turn
+  round Z tips its top toward -X. A positive turn round Y swings its +X side toward -Z.
+- `Mirror`: `"-"`, or any of `x y z` separated by spaces. `"x"` adds a second copy on the other side of the plane X = 0;
+  `"x z"` makes four copies, one in each corner. The copies are named `leg.0`, `leg.1`, ...
+- `On`: `"-"`, or a list of the words below, separated by spaces. Every copy of the part must do what each word says, or the
+  file is refused:
+  - `floor`: its underside is on the floor.
+  - `rail`: it touches at least one copy of the part `rail`.
+  - `all:rail`: it touches every copy of `rail` ("every rung touches both rails").
+  - `same:picket`: it touches the copy of `picket` that has its own number (`tip.3` touches `picket.3`); the two parts must
+    have the same number of copies.
+  - `rail.1`: it touches that one copy.
+
+  Use it to say what
+  you mean ("the leg stands on the floor and reaches the top"): the checker then tells you when a formula does not do it.
+- `Material`: a name from the `Material` record.
+
+| Shape | What `Size` means | Its Args |
+|---|---|---|
+| `box` | width, height, depth | `bevel`: metres cut off every edge at 45 degrees, so the edge catches the light (default 0, none) |
+| `wedge` | width, height, depth | `top`: the top's width (X) as a part of the bottom's, 0 to 1. The default 0 makes a ridge along Z, like a roof; 0.5 a trapezoid. The depth is not changed |
+| `cyl` | a cylinder standing on Y: its width (X), its height, its depth (Z) | `sides` (default 16), `top`: the top's width as a part of the bottom's, 0 to 1 (0 makes a cone, 0.5 a taper). `bevel`: metres cut off the two rims at 45 degrees |
+| `sphere` | its three widths | `sides` (default 16) |
+| `ring` | a ring lying flat (its hole points up): its outer width (X), the thickness of its round bar, its outer depth (Z) | `sides` (default 24), `section`: the sides of the bar's own round section (default 8) |
+| `lathe` | the box the turned shape fills: width, height, depth | `profile` (required): the name of an outline. `sides` (default 24). `sweep`: degrees, under 360 for a part of a turn |
+| `tube` | its thickness, then `"0" "0"` | `path` (required): the name of a path. `bend`: the radius corners are rounded with, 0 for sharp. `sides` (default 12) |
+
+Every shape also has the Arg `if`: the part is only there when the formula is not 0 (for a part that a parameter switches on).
+
+**Bevels.** A real object has no razor edge, and an edge that is cut a few millimetres shows a line of light that makes a
+model read as an object. `bevel` on a `box` or a `cyl` cuts its edges at 45 degrees. The faces stay flat and the light turns
+smoothly across the cut. The part still fills the same box, so sizes, `On` and the checks are as before. A box goes from 12
+triangles to 44 and a cylinder gains four triangles a side; raise the `Triangles` budget with it. A bevel must be less than
+half of the part's thinnest side, and the checker says so. 3 to 5 mm suits furniture.
+
+**Where the corners of a round shape are.** `cyl`, `sphere`, `ring` and `lathe` have `sides` corners round their Y axis, evenly
+spaced, the first one on the part's +X side. A `cyl` with 6 sides has corners at 0, 60, 120 ... degrees and its flat faces in
+between; its `Size` is measured across the corners along X.
+
+**A lathe's outline** is drawn in a square: `R` goes from 0 (the axis) to 1 (the full half width of `Size`), `Y` from 0 (the
+bottom of `Size`) to 1 (the top). List the points from the bottom to the top, going up the outside. Start and end on the axis
+(`R` = 0) to close the bottom and the top. An outline that does not end on the axis leaves the shape open there (a lampshade, a cup, a pipe's
+flare). An open shape gets its inside by itself, so that one can look into it; its wall is 2 mm thin, and it costs its
+triangles twice.
+
+**A tube's path** is a list of points in metres, measured from the part's `Pos`. The tube runs through them in order. Its two
+ends are flat, cut square to the tube exactly at the first and the last point. With `bend` b, a corner is replaced by an arc
+of radius b in six pieces; for a 90 degree corner the arc starts b before the corner and ends b after it. Rot and a Repeat's
+Turn turn the whole path with the part.
+
+**Triangles.** box 12; wedge 8 to 12; cyl 4 x sides; sphere about sides x sides; ring 2 x sides x section; lathe 2 x sides for
+each stretch of its outline; tube 2 x sides for each stretch (a rounded corner is six) plus 2 x sides for the ends. The checker
+prints the total.
+
+## Repeats
+
+A line in `Repeat` replaces a part by `Count` copies. Copy number i (0, 1, 2, ...) is moved by i times `Step`, and then
+turned i times `Turn` degrees round the Y axis that goes through the model's origin (X = 0, Z = 0); a turned copy also faces
+the new way. So `Step` alone makes a row, and `Turn` alone, with the part placed away from the centre, makes a ring. `Count` must
+come out a whole number: use `floor(...)` or `round(...)`. A part has at most one Repeat line; Mirror is applied after it.
+Copies are named `name.0`, `name.1`, ... in one list: the repeated ones first, then their mirrored ones.
+
+**The copy's own number.** In the `Pos` and `Rot` of a part (nowhere else) a formula may use `i`, the number of the copy: 0, 1,
+2, ... up to Count - 1 (0 for a part without a Repeat). Each copy gets its own Pos and Rot from it, and Step and Turn are
+applied after that. So copies can stand on any curve and each can lean its own way. An arch of `n` stones in the X-Y plane is
+one part with `Pos "r * cos(180 * (i + 0.5) / n)" "h + r * sin(180 * (i + 0.5) / n)" "0"`, `Rot "0" "0" "180 * (i + 0.5) / n + 90"`
+and a Repeat line with Count `n`, Step 0 and Turn 0.
+
+**Mirror and a turned part.** The mirrored copy is the true mirror image: a part that leans toward +X has a mirrored copy that
+leans toward -X.
+
+**Names.** Every part needs a name of its own: two Part lines cannot share one. A name is letters, digits and `_`; do not put
+a dot in it, since `name.3` means copy 3 of `name`.
+
+## Groups
+
+A line in `Group` takes the parts named in `Parts` (separated by spaces) and treats them as one thing. Write those parts as
+if the thing stood at the model's origin: their own Pos, Rot, Repeat and Mirror work as always (so `Mirror "x z"` gives a
+chair its four legs). Then the whole thing is moved by the group's `Pos` and replaced by `Count` copies: copy k is moved by
+k times `Step` and then turned k times `Turn` degrees round the Y axis through the model's origin, facing the new way. A ring
+of `n` chairs round a table: write one chair at the origin, and a Group line with Pos `"0" "0" "0.85"`, Count `"n"`, Step
+0 and Turn `"360 / n"`. A part can be in one group. The copies of a part in a group are named in one list: all of the first
+thing's copies, then all of the second thing's.
+
+## Hinges: things that open
+
+A door, a lid, a flap, a lever: write the leaf and everything fixed to it (handle, knob, vents, kick plate) **as they are when
+it is shut**, with plain positions and no sines. Then one line in `Hinge` turns them together:
+
+```
+[ Hinge : 1 ]
+{ Name:s  Parts:s                    At:sss                    Axis:s  Angle:s  Min:s  Max:s }
+  "leaf"  "leaf knob_f knob_b kick"  "hx" "0" "-th/2 - 0.005"  "y"     "open"   "0"    "95"
+```
+
+- `Parts`: the parts that hang on it, separated by spaces. A part hangs on one hinge at most.
+- `At` and `Axis`: the line it turns round goes through the point `At` and points along `Axis` (`x`, `y` or `z`). For a
+  door that is the hinges' pin: `y`, at the pin's X and Z. For a chest's lid, `x`, at the back edge of the lid.
+- `Angle`: how far it is turned, in degrees, usually a parameter so a slider opens it. The turn goes the same way as `Rot`:
+  a positive turn round Y swings the +X side toward -Z (the back). Write `"-open"` to open the other way.
+- `Min` and `Max`: how far it may turn. `Angle` must lie between them. A game that opens the door while playing uses them.
+
+A part's own `Rot`, `Repeat` and `Mirror` work as always and come first; then the hinge turns it; then a `Group` it is in
+moves and repeats the whole thing.
+
+- **Where the pin goes:** on the face the door opens toward, a few millimetres off that face, as on a real door. A leaf
+  that turns round its own edge swings through its hinge parts when it opens wide; they then lie inside the leaf and the
+  checker refuses them as hidden (check 4).
+- **What a hinged part stands on:** its `On` must name something it touches at every opening, which is a hinge part (a
+  pin, a barrel, a knuckle that stays on the frame), not the wall it rests on when shut. A lid whose `On` names the
+  chest's walls is good shut and floats once it opens.
+- With `"-open"` as the angle, `Min` and `Max` are negative too: `"-95"` and `"0"`.
+- **Every check holds at every opening.** Nothing may float with the door open either: the leaf must still touch a hinge
+  part, and the hinge part the frame. Try the file with the slider at both ends and in between.
+- **The promised size** in `Parts` is measured with the door as the slider stands. Write `"0"` for a side that an opening
+  door changes.
+
+## Collision: what a player bumps into
+
+Nobody writes collision. It is worked out from the parts: a few boxes, cylinders and spheres that cover the model, fewer for a
+small model (one for anything under 1 m, up to four under 2 m, up to eight above). Parts that hang on a hinge get a shape of
+their own that turns with them. The checker prints them when asked (`--colliders`).
+
+- **A thin part gets no shape**: a leg, a rail or a pole thinner than 5 cm is left out, and the checker says so
+  ("NO shape for leg"). In a game one would walk through it. When a thin part must stop the player (the legs of a bench, a
+  lamp's stand), give it the Arg `collide` with the value `"1"`. A model that gets only one shape keeps its thin parts anyway.
+- The Arg `collide` with `"0"` on a part means it never stops anybody (a curtain, an open hatch).
+- A `Value` named `colliders` sets how many shapes the model may have, when the usual number is wrong for it.
+- The numbers count what stands still, and go by the model's longest side (exactly 1 m counts as "under 2 m", exactly 2 m
+  as above). Each hinge adds one shape of its own on top.
+- "Thinner than 5 cm" means thin in two directions, like a bar. A board (a seat 4 cm thick, a pane of glass) is thin in
+  one direction only and gets its shape.
+- A cupboard or a chest comes out as one closed box: nobody can step into it, also with its doors open.
+
+## What the checker checks
+
+1. Every formula can be worked out, every size is above 0, every name exists, every parameter is inside its Min and Max.
+2. Every `On` statement is true.
+3. Nothing floats: every part touches the floor, or touches a part that (through others) reaches the floor. Nothing goes below the floor.
+4. No part lies completely inside a box, also a box that is turned (a vent placed inside a door instead of on it). Only a
+   solid box hides: what stands inside a see-through box is seen (a handle in a glass case), so that is good.
+5. The whole measures what the `Parts` record promises, within 5 mm, and has no more triangles than its budget.
+
+Touching is judged on the box the part was made in, turned and placed with the part (not the upright box the list prints, which is only for reading where things are), with 1 mm of tolerance (a tube: one box for each straight
+stretch). So a leaning board must really reach its neighbour. Parts may overlap one another; there is no cutting one shape out of
+another. Two parts 2 mm apart do not touch. The box is still larger than a part that is round, so a round part can pass while
+it visibly misses its neighbour by a little: work its numbers out, do not rely on the check alone. The checker's list shows each part's box and, after `from` ... `to`, where the middle of its underside and the middle of its top (as you made it, before turning) have ended up; for a tube, its first and its last path point. Read them to see which way a part leans and where an end really is.
+
+When the file is GOOD the checker lists every part with the box it fills (x, y, z from - to), so you can see where things ended up.
+
+## An example
+
+```
+// A small round garden table with a parasol pole. Metres, Y is up, the floor is Y = 0.
+
+[ Parts : 1 ]
+{ Name:s          Version:d  Size:sss           Triangles:d }
+  "garden_table"      2      "0.9" "0" "0.9"       1500
+
+[ Param : 3 ]
+{ Name:s    Value:f  Min:f  Max:f  Step:f  Help:s }
+  "height"  0.75     0.6    1.1    0       "floor to the table's top face"
+  "braces"  3        3      6      1       "how many braces round the column"
+  "pole"    1        0      1      1       "1 = the parasol pole is there"
+
+[ Material : 2 ]
+{ Name:s   Path:s }
+  "steel"  ""
+  "wood"   "Oak planks"
+
+[ Profile : 6 ]
+{ Name:s    R:s    Y:s }
+  "column"  "0"    "0"
+  "column"  "1"    "0"
+  "column"  "0.6"  "0.2"
+  "column"  "0.6"  "0.8"
+  "column"  "1"    "1"
+  "column"  "0"    "1"
+
+[ Path : 3 ]
+{ Name:s   Point:sss }
+  "crook"  "0"    "0"    "0"
+  "crook"  "0"    "1.0"  "0"
+  "crook"  "0.3"  "1.3"  "0"
+
+[ Part : 5 ]
+{ Name:s    Shape:s  Size:sss                          Pos:sss                                Rot:sss      Mirror:s  On:s            Material:s }
+  "foot"    "cyl"    "0.5"  "0.03"          "0.5"      "0"    "0.015"                 "0"     "0" "0" "0"  "-"       "floor"         "steel"
+  "column"  "lathe"  "0.12" "height - 0.07" "0.12"     "0"    "0.03 + (height-0.07)/2" "0"    "0" "0" "0"  "-"       "foot top"      "steel"
+  "top"     "cyl"    "0.9"  "0.04"          "0.9"      "0"    "height - 0.02"         "0"     "0" "0" "0"  "-"       "-"             "wood"
+  "brace"   "box"    "0.3"  "0.02"          "0.03"     "0.2"  "0.3"                   "0"     "0" "0" "0"  "-"       "column"        "steel"
+  "pole"    "tube"   "0.04" "0"             "0"        "0"    "height"                "0"     "0" "0" "0"  "-"       "top"           "steel"
+
+[ Arg : 6 ]
+{ Part:s    Name:s     Value:s }
+  "column"  "profile"  "column"
+  "column"  "sides"    "12"
+  "top"     "sides"    "24"
+  "pole"    "path"     "crook"
+  "pole"    "bend"     "0.15"
+  "pole"    "if"       "pole"
+
+[ Repeat : 1 ]
+{ Part:s   Count:s   Step:sss      Turn:s }
+  "brace"  "braces"  "0" "0" "0"   "360 / braces"
+```
+
+Things that are easy to get wrong:
+- The count in a record's header must be the number of lines under it.
+- A record with no lines is left out completely (header and column line too).
+- `Pos` is the centre: a 0.03 high foot standing on the floor has its centre at Y = 0.015.
+- Every text needs its quotes, also numbers inside `sss` columns: `"0.5" "0.03" "0.5"`.
+
+## Finish: what a material looks like
+
+```
+[ Material : 2 ]
+{ Name:s   Path:s }
+  "wood"   ""
+  "steel"  ""
+
+[ Finish : 2 ]
+{ Material:s  Color:fff          Rough:f  Metal:f }
+  "wood"      0.62 0.42 0.24     0.7      0
+  "steel"     0.55 0.57 0.60     0.35     1
+```
+
+These are plain numbers, not formulas. In the engine each material with a finish becomes a material instance of the project's
+default material with that colour, roughness and metal; a person can still put another instance in its place in the editor.
+The checker refuses a finish for a material that is not listed, two finishes for one material, and a number outside 0 to 1.
+
+### Glow and see-through (version 4)
+
+```
+[ Finish : 3 ]
+{ Material:s  Color:fff          Rough:f  Metal:f  Glow:f  Opacity:f }
+  "wood"      0.45 0.30 0.18     0.6      0        0       1
+  "glass"     0.85 0.93 1.00     0.05     0        0       0.2
+  "lamp"      1.00 0.92 0.75     0.3      0        1       1
+```
+
+- `Glow`: 0 not lit; above 0 the material is lit by itself, in its own colour (a lamp's lens, a sign, a screen). Today the
+  engine shows any glow above 0 equally bright; write 1.
+- `Opacity`: 1 solid; below 1 one sees through it. Window glass: about 0.2, a pale colour, `Rough` near 0.05. Not below 0.02:
+  a part nobody should see is left out with `if`.
+- **Not both on one material.** A see-through material's glow is dimmed by its opacity, so the checker refuses it. Make the lit
+  part solid (a lens), or put a solid lit part behind clear glass (a bulb under a cover).
+- A see-through part is still a part: it has its collision, it must touch what it stands on, and it counts in the size.
+- A glowing part makes its surroundings a little brighter. It is not a lamp with a beam and a shadow; that is a light in
+  the level, which a parts file cannot write yet.
+- Two see-through parts of one model that stand behind each other (a showcase with glass on every side) may be drawn in the
+  wrong order from some sides. Known, not repaired.
+
+## Versions 1 to 4
+
+Version 2 added the `Step` column to `Param` (2026-12-28). A file that says version 1 has no such column and its sliders stop
+anywhere; it stays good and needs no change. A version 2 file without the column is refused, in
+words that say so.
+
+Version 3 added the `Size` column to `Material` (2026-12-29): the metres one repeat of that material's texture covers. Fine
+wood grain may want 0.5, large paving 2. Versions 1 and 2 have no such column and mean 1. A version 3 file without the column,
+or with a size that is not more than 0, is refused in words that say so.
+
+**Write new files as version 4**: with the `Step` column in `Param`, the `Size` column in `Material` (1 when in doubt) and,
+when there is a `Finish` record, its `Glow` and `Opacity` columns. The long example above is an older, version 2 file.
+
+Version 4 added the `Glow` and `Opacity` columns to `Finish` (2026-12-29, in the work copy; not in the engine's build
+yet). Versions 1 to 3 have no such columns: nothing glows and everything is solid. A version 4 file whose Finish lacks the
+two columns, or has a number outside its range, is refused in words that say so. A file without a Finish record needs no
+change.
+
+## Textures on a part
+
+Every part has texture coordinates, and they are in metres divided by its material's `Size`: one repeat of a texture covers
+that many metres. So a texture keeps its size when a slider changes a part's size, and two parts of the same material match
+where they meet.
+
+- A flat face is textured flat, seen from the side the triangle faces (X, Y or Z).
+- A round side (a `cyl`, a `lathe`, a `tube`) carries the texture round it: metres round the part and metres along it. Nothing is
+  smeared, and there is one seam, where the turn begins and ends. The flat ends of a round part are textured as flat faces.
+- On a cone the texture follows the narrowing, so it leans a little towards the narrow end.
