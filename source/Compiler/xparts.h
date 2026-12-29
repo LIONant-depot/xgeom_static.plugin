@@ -125,6 +125,9 @@ namespace xparts
         bool                        m_isPlainBox = false;       // a box that is not turned
         bool                        m_isBox      = false;       // a box, turned or not: other parts can be hidden inside it
         std::int32_t                m_iHinge     = -1;          // the hinge of model::m_Hinges it hangs on, or -1
+        std::int32_t                m_Round      = 0;           // for collision: 0 its box, 1 a cylinder standing on its own Y, 2 a sphere, 3 a tube (a capsule a stretch)
+        std::int32_t                m_Collide    = -1;          // the Arg collide: -1 not said, 0 never a collision shape, 1 always one
+        float                       m_Volume     = 0;           // m3, of the shape it was made as
         std::vector<corner>         m_Corners;
         std::vector<std::array<std::int32_t, 3>> m_Triangles;
         box                         m_Box;                      // all of it
@@ -626,9 +629,9 @@ namespace xparts
             {
                 for( auto& [Name, Value] : Args )
                 {
-                    bool Found = Name == "if";
+                    bool Found = Name == "if" || Name == "collide";
                     for( auto p : Names ) Found = Found || Name == p;
-                    if( !Found ) { std::string L = "if"; for( auto p : Names ) { L += ", "; L += p; } Bad( std::format( "{}: a {} has no Arg '{}' (it has: {})", Where, P.m_Shape, Name, L ) ); Ok = false; }
+                    if( !Found ) { std::string L = "if, collide"; for( auto p : Names ) { L += ", "; L += p; } Bad( std::format( "{}: a {} has no Arg '{}' (it has: {})", Where, P.m_Shape, Name, L ) ); Ok = false; }
                 }
             };
             auto ArgNumber = [&]( const char* pName, float Default, float Lo, float Hi ) -> float
@@ -771,6 +774,28 @@ namespace xparts
             for( std::size_t i = 0; i < S.m_Materials.size(); ++i ) if( S.m_Materials[i].m_Name == P.m_Material ) iMaterial = int(i);
             if( iMaterial < 0 ) { Bad( std::format( "{}: material '{}' is not in the Material record", Where, P.m_Material ) ); Ok = false; }
 
+            // For collision: what plain shape the part is nearest to, how much room it takes, and what the file says about it
+            int Round = 0; float Volume = Size[0] * Size[1] * Size[2];
+            const float Collide = ArgNumber( "collide", -1, 0, 1 );
+            if( Ok )
+            {
+                const bool isRoundXZ = std::abs( Size[0] - Size[2] ) <= 0.02f * std::max( Size[0], Size[2] );
+                const float Disc = pi_v * 0.25f * Size[0] * Size[2];
+                if( isTube ) { Round = 3; Volume = 0; for( auto& St : Mesh.m_Stretches ) Volume += pi_v * 0.25f * Size[0] * Size[0] * Len( Sub( St[1], St[0] ) ); }
+                else if( P.m_Shape == "cyl" )    { const float Top = ArgNumber( "top", 1, 0, 100 ); Volume = Disc * Size[1] * ( 1 + Top + Top * Top ) / 3; if( isRoundXZ && Top > 0.9f ) Round = 1; }
+                else if( P.m_Shape == "sphere" ) { Volume = Disc * Size[1] * 2 / 3; if( isRoundXZ && std::abs( Size[0] - Size[1] ) <= 0.02f * Size[0] ) Round = 2; }
+                else if( P.m_Shape == "ring" )   { Volume = pi_v * 0.25f * Size[1] * Size[1] * pi_v * ( 0.5f * ( Size[0] + Size[2] ) - Size[1] ); if( isRoundXZ ) Round = 1; }
+                else if( P.m_Shape == "lathe" )
+                {
+                    // A turned shape whose side stays within a tenth of its width is a cylinder for collision (a drum, a column)
+                    float Narrow = 1; Volume = 0;
+                    for( auto& Co : Mesh.m_Corners ) { const float r = std::sqrt( Co.m_Pos[0] * Co.m_Pos[0] + Co.m_Pos[2] * Co.m_Pos[2] ) / std::max( 1e-6f, Size[0] * 0.5f ); if( r > 0.02f ) Narrow = std::min( Narrow, r ); }
+                    Volume = Disc * Size[1] * Narrow * Narrow;
+                    if( isRoundXZ && Narrow >= 0.9f ) Round = 1;
+                }
+                else if( P.m_Shape == "wedge" ) Volume *= 0.5f * ( 1 + ArgNumber( "top", 0, 0, 1 ) );
+            }
+
             // The copies. Each is: where its centre is, how it is turned, and which sides it is mirrored on.
             if( !isTube ) { EndA = { 0, -Size[1] * 0.5f, 0 }; EndB = { 0, Size[1] * 0.5f, 0 }; }
             struct copy { vec3 m_Pos; float m_TurnY; std::array<bool, 3> m_Flip; vec3 m_Rot; };
@@ -820,6 +845,7 @@ namespace xparts
                 const bool isTurned = C.m_Rot[0] != 0 || C.m_Rot[1] != 0 || C.m_Rot[2] != 0 || std::fmod( std::abs( C.m_TurnY + G.m_Turn ), 180.0f ) != 0 || ( pHinge && std::fmod( std::abs( pHinge->m_Angle ), 180.0f ) != 0 );
                 So.m_isPlainBox = P.m_Shape == "box" && !isTurned;
                 So.m_isBox      = P.m_Shape == "box";
+                So.m_Round = Round; So.m_Collide = int( Collide ); So.m_Volume = Volume;
                 const int nFlips = int(C.m_Flip[0]) + int(C.m_Flip[1]) + int(C.m_Flip[2]);
 
                 // A point of the shape -> where it is in the model: turned, turned with its copy, put in place, mirrored
@@ -1180,6 +1206,118 @@ namespace xparts
         }
         for( auto& Pa : S.m_Params ) if( Names.count( Pa.m_Name ) ) Out.insert( Pa.m_Name );
         return Out;
+    }
+}
+
+//--------------------------------------------------------------------------------------------------
+// Collision: the few plain shapes a game needs in place of the parts. Knows nothing of any physics engine.
+//--------------------------------------------------------------------------------------------------
+namespace xparts
+{
+    struct collider
+    {
+        enum kind : std::int32_t { box_v, cylinder_v, sphere_v, capsule_v };
+        kind                m_Kind   = box_v;
+        vec3                m_C      = {};                                                      // its middle
+        std::array<vec3, 3> m_Axis   = { vec3{ 1, 0, 0 }, vec3{ 0, 1, 0 }, vec3{ 0, 0, 1 } };   // its own X, Y, Z in the model; a cylinder and a capsule lie along their Y
+        vec3                m_Size   = {};                                                      // box: its three sides. cylinder, capsule: width, whole length, width. sphere: its width three times
+        std::int32_t        m_iHinge = -1;                                                      // the hinge it turns with, or -1: it stands still
+        std::int32_t        m_nParts = 1;                                                       // how many solids it stands for
+        std::string         m_Name;                                                             // the largest of them
+        float               m_Volume = 0;                                                       // m3 of the solids it stands for (parts that overlap count twice)
+    };
+    struct collider_options
+    {
+        std::int32_t m_Budget = 0;          // the most shapes for what stands still; 0: by the model's size (longest side under 1 m: 1, under 2 m: 4, else 8). A Value named "colliders" in the file says it too
+        float        m_Skin   = 0.02f;      // a part that makes a larger round one grow by no more than this is swallowed by it, and the round one keeps its shape
+        float        m_Gap    = 0.25f;      // parts join into one box when that makes the larger grow by no more than this along any side: gaps a body cannot enter are closed
+        float        m_Thin   = 0.05f;      // a stick thinner than this gives no shape (a ray under a foot hits it one picture and misses it the next), unless the file says collide 1
+    };
+
+    // -> the shapes, what stands still first. Each hinge gets one box for all that hangs on it.
+    // pLeftOut: the parts one could bump into that get no shape and lie in none (sticks thinner than m_Thin), each name once
+    inline std::vector<collider> Colliders( const source& S, const model& M, collider_options O = {}, std::vector<std::string>* pLeftOut = nullptr )
+    {
+        using namespace details;
+        std::vector<collider> L;
+        std::vector<const solid*> Sticks;
+        if( pLeftOut ) pLeftOut->clear();
+        if( !M.m_Errors.empty() ) return L;
+        if( O.m_Budget <= 0 )
+        {
+            const float Longest = std::max( { M.m_Box.m_Max[0] - M.m_Box.m_Min[0], M.m_Box.m_Max[1] - M.m_Box.m_Min[1], M.m_Box.m_Max[2] - M.m_Box.m_Min[2] } );
+            O.m_Budget = Longest < 1 ? 1 : Longest < 2 ? 4 : 8;
+            for( auto& V : S.m_Values ) if( V.m_Name == "colliders" ) { float v = 0; std::string Why; if( Formula( V.m_Formula, {}, v, Why ) && v >= 1 ) O.m_Budget = int( v ); }
+        }
+        // A small prop is one shape round all of it, its thin legs too (a stool is not only its seat). Elsewhere a stick gives no shape.
+        const bool KeepSticks = O.m_Budget == 1;
+        for( auto& So : M.m_Solids )
+        {
+            if( So.m_Collide == 0 ) continue;
+            for( std::size_t b = 0; b < So.m_Boxes.size(); ++b )
+            {
+                const auto& B = So.m_Boxes[b];
+                collider C; C.m_C = B.m_C; C.m_Axis = B.m_Axis; C.m_Size = Mul( B.m_Half, 2 ); C.m_iHinge = So.m_iHinge; C.m_Name = So.m_Name; C.m_Volume = So.m_Volume / float( So.m_Boxes.size() );
+                if( So.m_Round == 3 ) { C.m_Kind = collider::capsule_v; C.m_Axis = { B.m_Axis[1], B.m_Axis[0], B.m_Axis[2] }; C.m_Size = { C.m_Size[1], C.m_Size[0], C.m_Size[2] }; }     // a stretch lies along its first side
+                else if( So.m_Round == 1 ) C.m_Kind = collider::cylinder_v;
+                else if( So.m_Round == 2 ) C.m_Kind = collider::sphere_v;
+                std::array<float, 3> Sorted = C.m_Size; std::sort( Sorted.begin(), Sorted.end() );
+                if( So.m_Collide != 1 && !KeepSticks && Sorted[1] < O.m_Thin ) { if( So.m_Collide < 0 && ( Sticks.empty() || Sticks.back() != &So ) ) Sticks.push_back( &So ); continue; }      // a stick
+                L.push_back( std::move( C ) );
+            }
+        }
+
+        // The box in A's own directions that holds both A and B, and how much A grows by it along its worst side
+        auto Joined = [&]( const collider& A, const collider& B, float& Grow )
+        {
+            collider J = A; J.m_Kind = collider::box_v;
+            vec3 Lo = Mul( A.m_Size, -0.5f ), Hi = Mul( A.m_Size, 0.5f );
+            for( int k = 0; k < 8; ++k )
+            {
+                vec3 P = B.m_C; for( int a = 0; a < 3; ++a ) P = Add( P, Mul( B.m_Axis[a], ( ( k >> a ) & 1 ? 0.5f : -0.5f ) * B.m_Size[a] ) );
+                const vec3 d = Sub( P, A.m_C );
+                for( int a = 0; a < 3; ++a ) { const float v = Dot( d, A.m_Axis[a] ); Lo[a] = std::min( Lo[a], v ); Hi[a] = std::max( Hi[a], v ); }
+            }
+            Grow = 0;
+            for( int a = 0; a < 3; ++a ) { Grow = std::max( Grow, ( Hi[a] - Lo[a] ) - A.m_Size[a] ); J.m_C = Add( J.m_C, Mul( A.m_Axis[a], 0.5f * ( Hi[a] + Lo[a] ) ) ); J.m_Size[a] = Hi[a] - Lo[a]; }
+            J.m_nParts = A.m_nParts + B.m_nParts; J.m_Volume = A.m_Volume + B.m_Volume;
+            return J;
+        };
+        auto Room = []( const collider& C ) { return C.m_Size[0] * C.m_Size[1] * C.m_Size[2]; };
+        auto Count = [&]( int iHinge ) { int n = 0; for( auto& C : L ) n += C.m_iHinge == iHinge; return n; };
+        // Join, the smallest growth first: first whatever is allowed (Skin: swallowed, Gap: one box), then down to the budget whatever it costs
+        for( ;; )
+        {
+            int bi = -1, bj = -1; float Best = 1e30f; bool Forced = false;
+            for( int Pass = 0; Pass < 2 && bi < 0; ++Pass )
+                for( int i = 0; i < int( L.size() ); ++i ) for( int j = 0; j < int( L.size() ); ++j )
+                {
+                    if( i == j || L[i].m_iHinge != L[j].m_iHinge || Room( L[i] ) < Room( L[j] ) || ( Room( L[i] ) == Room( L[j] ) && i > j ) ) continue;      // i is the larger
+                    const int Most = L[i].m_iHinge < 0 ? O.m_Budget : 1;
+                    float Grow = 0; (void)Joined( L[i], L[j], Grow );
+                    if( Pass == 0 ? Grow > O.m_Gap : Count( L[i].m_iHinge ) <= Most ) continue;
+                    if( Grow < Best ) { Best = Grow; bi = i; bj = j; Forced = Pass == 1; }
+                }
+            if( bi < 0 ) break;
+            float Grow = 0; collider J = Joined( L[bi], L[bj], Grow );
+            if( !Forced && Grow <= O.m_Skin && L[bi].m_Kind != collider::box_v ) { J = L[bi]; J.m_nParts += L[bj].m_nParts; J.m_Volume += L[bj].m_Volume; }       // swallowed: a round shape keeps its shape and size (a box just grows)
+            L[bi] = std::move( J ); L.erase( L.begin() + bj );
+        }
+        // A stick that ended up outside every shape is something one walks through: say which parts
+        if( pLeftOut ) for( auto p : Sticks )
+        {
+            bool Covered = true;
+            for( auto& B : p->m_Boxes )
+            {
+                bool In = false;
+                for( auto& C : L ) { obox Bx{ C.m_C, C.m_Axis, Mul( C.m_Size, 0.5f ) }; if( Bx.Holds( B.m_C, 0.01f ) ) { In = true; break; } }
+                Covered = Covered && In;
+            }
+            const std::string& Name = S.m_Parts[p->m_iPart].m_Name;
+            if( !Covered && std::find( pLeftOut->begin(), pLeftOut->end(), Name ) == pLeftOut->end() ) pLeftOut->push_back( Name );
+        }
+        std::stable_sort( L.begin(), L.end(), []( const collider& A, const collider& B ) { return ( A.m_iHinge < 0 ) > ( B.m_iHinge < 0 ) || ( ( A.m_iHinge < 0 ) == ( B.m_iHinge < 0 ) && A.m_iHinge < B.m_iHinge ); } );
+        return L;
     }
 }
 
