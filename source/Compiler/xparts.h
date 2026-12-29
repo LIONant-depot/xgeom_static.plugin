@@ -153,7 +153,7 @@ namespace xparts
     {
         inline bool Reserved( const std::string& N )
         {
-            for( auto p : { "min", "max", "floor", "round", "sin", "cos", "tan", "sqrt", "atan2", "i" } ) if( N == p ) return true;
+            for( auto p : { "min", "max", "over", "abs", "floor", "round", "sin", "cos", "tan", "sqrt", "atan2", "i" } ) if( N == p ) return true;
             return N.empty();
         }
         struct eval
@@ -179,20 +179,22 @@ namespace xparts
                 {
                     std::string Name;
                     while( std::isalnum( static_cast<unsigned char>(*m_p) ) || *m_p == '_' ) Name += *m_p++;
-                    if( Name == "min" || Name == "max" )
+                    if( Name == "min" || Name == "max" || Name == "over" )
                     {
                         if( !Take('(') ) { if( m_Error.empty() ) m_Error = Name + " needs two values in brackets"; return 0; }
                         const float a = Sum();
                         if( !Take(',') ) { if( m_Error.empty() ) m_Error = Name + " needs two values separated by a comma"; return 0; }
                         const float b = Sum();
                         if( !Take(')') && m_Error.empty() ) m_Error = "a bracket is not closed";
+                        if( Name == "over" ) return a > b + 1e-6f ? 1.0f : 0.0f;       // "longer than": 1 when the first is more than the second, else 0
                         return Name == "min" ? std::min( a, b ) : std::max( a, b );
                     }
-                    if( Name == "floor" || Name == "round" )
+                    if( Name == "floor" || Name == "round" || Name == "abs" )
                     {
                         if( !Take('(') ) { if( m_Error.empty() ) m_Error = Name + " needs a value in brackets"; return 0; }
                         const float a = Sum();
                         if( !Take(')') && m_Error.empty() ) m_Error = "a bracket is not closed";
+                        if( Name == "abs" ) return std::abs( a );
                         return Name == "floor" ? std::floor( a + 1e-5f ) : std::round( a );
                     }
                     if( Name == "sin" || Name == "cos" || Name == "tan" || Name == "sqrt" )
@@ -751,6 +753,20 @@ namespace xparts
                     }
                     if( Outline.size() < 2 ) { Bad( std::format( "{}: profile '{}' has fewer than 2 points in the Profile record", Where, It->second ) ); Ok = false; }
                 }
+                // An outline that does not end on the axis leaves the shape open there: seen from inside it would be a hole (a lampshade
+                // from above). It gets its inside: the same outline back again, 2 mm nearer the axis, which faces the other way. Two skins
+                // in one place would fight each other for every picture element. It costs its triangles twice.
+                if( Ok )
+                {
+                    const bool Loop = std::abs( Outline.front()[0] - Outline.back()[0] ) < 1e-6f && std::abs( Outline.front()[1] - Outline.back()[1] ) < 1e-6f;
+                    if( !Loop && ( Outline.front()[0] > 1e-6f || Outline.back()[0] > 1e-6f ) )
+                    {
+                        const float In = 0.002f / std::max( 1e-4f, 0.5f * std::min( Size[0], Size[2] ) );
+                        std::vector<std::array<float, 2>> Inside;
+                        for( int k = int( Outline.size() ) - 1; k >= 0; --k ) Inside.push_back( { std::max( 0.0f, Outline[std::size_t( k )][0] - In ), Outline[std::size_t( k )][1] } );
+                        Turned( Mesh, Inside, Size[0] * 0.5f, Size[2] * 0.5f, Sides, Sweep );
+                    }
+                }
                 if( Ok ) Turned( Mesh, Outline, Size[0] * 0.5f, Size[2] * 0.5f, Sides, Sweep );
             }
             else if( isTube )
@@ -1131,6 +1147,16 @@ namespace xparts
                 || (Err = T3(         "Step",  S.m_Groups[I].m_Step  ))
                 || (Err = File.Field( "Turn",  S.m_Groups[I].m_Turn  ));
             }); Err ) return "the Group record: " + Text( Err );
+        // A record that is still waiting here stands in the wrong place: everything above passed it by, and the parts that needed it
+        // would be blamed for what is in fact there (a tube "without a path" whose Path record came after Part).
+        if( !File.isEOF() )
+        {
+            const std::string Left( File.getRecordName() );
+            static const char* const order_v[] = { "Parts", "Param", "Value", "Material", "Finish", "Profile", "Path", "Part", "Arg", "Repeat", "Hinge", "Group" };
+            int iLeft = -1; for( int i = 0; i < 12; ++i ) if( Left == order_v[i] ) iLeft = i;
+            if( iLeft < 0 ) return std::format( "the record '{}' is not one this format has (Parts, Param, Value, Material, Finish, Profile, Path, Part, Arg, Repeat, Hinge, Group)", Left );
+            return std::format( "the {} record stands in the wrong place, or is there twice: it comes {}. The order is Parts, Param, Value, Material, Finish, Profile, Path, Part, Arg, Repeat, Hinge, Group", Left, iLeft + 1 < 12 ? std::format( "before {}", order_v[iLeft + 1] ) : std::string( "last" ) );
+        }
         return {};
     }
 }
@@ -1268,7 +1294,7 @@ namespace xparts
             for( std::size_t b = 0; b < So.m_Boxes.size(); ++b )
             {
                 const auto& B = So.m_Boxes[b];
-                collider C; C.m_C = B.m_C; C.m_Axis = B.m_Axis; C.m_Size = Mul( B.m_Half, 2 ); C.m_iHinge = So.m_iHinge; C.m_Name = So.m_Name; C.m_Volume = So.m_Volume / float( So.m_Boxes.size() );
+                collider C; C.m_C = B.m_C; C.m_Axis = B.m_Axis; C.m_Size = Mul( B.m_Half, 2 ); C.m_iHinge = So.m_iHinge; C.m_Name = So.m_Name; C.m_Volume = So.m_Volume / float( So.m_Boxes.size() ); C.m_nParts = b == 0 ? 1 : 0;      // a solid of several boxes (a tube's stretches) is one part
                 if( So.m_Round == 3 ) { C.m_Kind = collider::capsule_v; C.m_Axis = { B.m_Axis[1], B.m_Axis[0], B.m_Axis[2] }; C.m_Size = { C.m_Size[1], C.m_Size[0], C.m_Size[2] }; }     // a stretch lies along its first side
                 else if( So.m_Round == 1 ) C.m_Kind = collider::cylinder_v;
                 else if( So.m_Round == 2 ) C.m_Kind = collider::sphere_v;
