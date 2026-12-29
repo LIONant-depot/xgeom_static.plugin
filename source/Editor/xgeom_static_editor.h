@@ -18,6 +18,8 @@
 #include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_thumbnail.h"
 #include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_editor_parts.h"
 #include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_editor_words.h"
+#include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_editor_edit.h"
+#include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_editor_graph.h"
 #include "dependencies/xresource_pipeline_v2/source/editor/xresource_editor_resources.h"
 #include "plugins/xgeom_static.plugin/source/xgeom_static_xgpu_rsc_loader.cpp"      // the resource loader: compiled once, in the host's translation unit
 
@@ -294,7 +296,8 @@ namespace xgeom_static_editor
             AddPanel("Rendering Settings", dock::left,   [this] { m_SettingsInspector.Show(); });
             AddPanel("Preview",            dock::center, [this] { RenderPreview(); });
             AddPanel("Scene Hierarchy",    dock::left_bottom, [this] { RenderHierarchy(); });
-            AddPanel("Description",        dock::right,  [this] { (void)m_Words.m_Job.Poll(); DrawPartsParameters(); m_Import.DrawUnusedButton(); m_DescriptorInspector.Show(); });
+            AddPanel("Description",        dock::right,  [this] { (void)m_Words.m_Job.Poll(); if (m_Edit.m_bCompile) { m_Edit.m_bCompile = false; (void)m_Undo.Query("Compile"); } DrawPartsParameters(); m_Import.DrawUnusedButton(); m_DescriptorInspector.Show(); });
+            AddPanel("Graph",              dock::bottom, [this] { DrawPartsGraph(); });
 
             if (pDevice && m_Preview.Init(*pDevice)) ReloadResource();
         }
@@ -416,6 +419,62 @@ namespace xgeom_static_editor
                 return {};
             },
             [this](const std::string& Text) { m_Words.m_Job.Reoffer(Text); } };
+
+        // The named edits of the parts file (the edit contract): every view changes the file through PartsEdit; the three
+        // commands after it only read. The text is read from the file each time: the file is the one thing saved.
+        edit_box        m_Edit;
+        std::string     PartsFileOf(std::wstring& Path) const noexcept
+        {
+            if (!m_Document.m_pDescriptor) return "nothing loaded";
+            auto& Desc = static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
+            if (!parts_panel::IsParts(Desc.m_ImportAsset)) return "this model is not made from a parts file";
+            Path = PartsFilePath(Desc); return {};
+        }
+        // The Graph panel: the file read again only when it changed on disk (its time), the checker asked with it
+        graph_tab::state                m_Graph;
+        std::string                     m_GraphText, m_GraphChecker;
+        std::filesystem::file_time_type m_GraphTime{};
+        void DrawPartsGraph() noexcept
+        {
+            std::wstring Path;
+            if (const std::string Why = PartsFileOf(Path); !Why.empty()) { ImGui::TextDisabled("%s", Why == "nothing loaded" ? "Nothing loaded." : "This model is not made from a parts file, so it has no graph."); return; }
+            std::error_code Ec;
+            if (const auto Time = std::filesystem::last_write_time(Path, Ec); Ec || Time != m_GraphTime || m_GraphText.empty())
+            {
+                m_GraphTime = Time; m_GraphText = xparts_writer::ReadAll(Path); m_GraphChecker = xparts_writer::Check(Path);
+            }
+            if (m_GraphText.empty()) { ImGui::TextDisabled("The parts file is empty or cannot be read."); return; }
+            graph_tab::Draw(m_Graph, m_GraphText, m_Parts.m_Picked, [this](const std::string& Name) { m_Parts.SetPicked(Name); }, m_GraphChecker,
+                [this](const std::string& Line) { return m_Undo.Execute(Line); });
+        }
+        parts_edit_cmd  m_PartsEdit{ m_Undo, m_Document, m_Edit, [this](std::wstring& Path) { return PartsFileOf(Path); } };
+        xeditor::lambda_query_cmd m_PartsEditInfo{ m_Undo, "PartsEditInfo", "What the last PartsEdit did (the lines it changed), and what the checker says about the file now. Usage: PartsEditInfo", [this]() -> std::string
+        {
+            std::wstring Path; if (const std::string Why = PartsFileOf(Path); !Why.empty()) return "PartsEditInfo: " + Why;
+            const std::string Checker = xparts_writer::Check(Path);
+            return std::format("PartsEditInfo: {}. The checker: {}", m_Edit.m_Last.empty() ? std::string("no edit yet") : m_Edit.m_Last, Checker.empty() ? std::string("good") : "\n" + Checker);
+        } };
+        xeditor::lambda_query_cmd m_PartsRevision{ m_Undo, "PartsRevision", "The revision of the model's parts file: a short name for its bytes as they are now, for PartsEdit -Rev. Usage: PartsRevision", [this]() -> std::string
+        {
+            std::wstring Path; if (const std::string Why = PartsFileOf(Path); !Why.empty()) return "PartsRevision: " + Why;
+            xparts_edit::doc D; D.Parse(xparts_writer::ReadAll(Path));
+            return "PartsRevision: " + D.Revision();
+        } };
+        words_text_cmd  m_PartsGraph{ m_Undo, "PartsGraph", "The model's parts file as nodes and wires: sliders, formulas, materials, parts, and what leads where. With -Part only what leads into that part and what stands on it. Usage: PartsGraph [-Part shelf]",
+            { { "Part", "Only this part and what it depends on" } }, [this](const auto& Args) -> std::string
+        {
+            std::wstring Path; if (const std::string Why = PartsFileOf(Path); !Why.empty()) return "PartsGraph: " + Why;
+            return edit_words::Graph(xparts_writer::ReadAll(Path), Args[0].first ? Args[0].second : std::string{});
+        } };
+        words_text_cmd  m_PartsWhy{ m_Undo, "PartsWhy", "Why a value of a part is what it is: its formula, the formulas on the way and the sliders it ends at. Usage: PartsWhy -Part shelf -Column Size -Index 2",
+            { { "Part", "The part" }, { "Column", "Size, Pos or Rot" }, { "Index", "0, 1 or 2 (0 when left out)" } }, [this](const auto& Args) -> std::string
+        {
+            std::wstring Path; if (const std::string Why = PartsFileOf(Path); !Why.empty()) return "PartsWhy: " + Why;
+            if (!Args[0].first || !Args[1].first) return "PartsWhy: -Part and -Column say which value";
+            int Index = 0;
+            if (Args[2].first && std::from_chars(Args[2].second.data(), Args[2].second.data() + Args[2].second.size(), Index).ec != std::errc{}) return "PartsWhy: -Index is 0, 1 or 2";
+            return edit_words::Why(xparts_writer::ReadAll(Path), Args[0].second, Args[1].second, Index);
+        } };
 
         xmath::fmat4 PartsL2W() const noexcept { return xeditor::transform_gizmo::Matrix(xeditor::transform_gizmo::PreOf(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_PreTranslation)); }
         std::string PickPartAt(float U, float V) noexcept

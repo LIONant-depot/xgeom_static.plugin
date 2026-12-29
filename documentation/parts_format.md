@@ -331,3 +331,31 @@ where they meet.
 - A round side (a `cyl`, a `lathe`, a `tube`) carries the texture round it: metres round the part and metres along it. Nothing is
   smeared, and there is one seam, where the turn begins and ends. The flat ends of a round part are textured as flat faces.
 - On a cone the texture follows the narrowing, so it leans a little towards the narrow end.
+
+## Changing a model by named edits
+
+The model editor changes a parts file through one command, `PartsEdit`, whoever asks: a person in a panel, a script or an AI.
+An edit rewrites only the lines it concerns. Your comments, your spacing and every other line stay as they are, so a
+comparison of two versions shows only what was meant. Each edit is one step of Undo.
+
+| What | Command |
+|---|---|
+| Set a value or a formula | `PartsEdit -Do set -Record Part -Row shelf -Column Size -Index 2 -Text "depth - 0.2"` |
+| Rename a part | `PartsEdit -Do rename -Kind part -Name leg -To post` |
+| Rename a slider or a formula | `PartsEdit -Do rename -Kind input -Name leg -To post_side` |
+| Copy a part | `PartsEdit -Do copy -Name shelf -To shelf2` |
+| Delete a part | `PartsEdit -Do delete -Name backbd` |
+
+A rename changes the name and every place that refers to it, and nothing that only looks like it: a part and a slider may
+both be called `leg`, which is why `-Kind` is asked for. A part cannot be deleted while another stands on it.
+
+Reading, without changing anything:
+
+- `PartsEditInfo`: what the last edit did, the lines it changed, and what the checker says about the file now.
+- `PartsGraph`: the file as sliders, formulas, materials and parts, and what leads where. `PartsGraph -Part shelf` shows only
+  what the shelf depends on. A slider that nothing uses any more is named as a warning.
+- `PartsWhy -Part shelf -Column Size -Index 2`: why the shelf is as deep as it is: its formula, and the sliders behind it.
+- `PartsRevision`: a short name for the file as it is this moment.
+
+When two take turns on one file, send the revision along: `PartsEdit ... -Rev <revision>`. If the file has changed since
+that revision was read, the edit is refused and nothing is written, so nobody's change is lost without a word.
