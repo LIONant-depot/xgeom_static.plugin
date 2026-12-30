@@ -338,6 +338,7 @@ namespace xgeom_static_editor
         // A model from words: the commands of the box (xgeom_static_editor_words.h). The writer runs outside the editor and is polled
         // once a frame; what it wrote lies in the project's Cache\Temp until PartsAccept.
         words_box       m_Words;
+        bool            m_bRecenterOnReload = false;     // the camera frames the model when it is next loaded (set by PartsAccept and its Undo)
         std::wstring    PartsFilePath(const xgeom_static::descriptor& Desc) const noexcept { return std::format(L"{}/{}", xresource_editor::g_LibMgr.m_ProjectPath, Desc.m_ImportAsset); }
         words_text_cmd  m_PartsGenerate{ m_Undo, "PartsGenerate", "Writes a model from words: a new one, or a change to this model's parts file. It runs outside the editor (PartsWriterInfo says how far it is) and nothing is saved until PartsAccept. Usage: PartsGenerate -Words \"a workbench, 1.8 m, with a shelf\"",
             { { "Words", "What the model is, or what to change, in plain words" } }, [this](const auto& Args) -> std::string
@@ -425,9 +426,10 @@ namespace xgeom_static_editor
                     Desc.m_ImportAsset = std::filesystem::relative(Dest, xresource_editor::g_LibMgr.m_ProjectPath, Ec).wstring();
                 }
                 m_Edit.m_bCompile = true;       // the accepted model is made at once, as after an edit: the person sees what they accepted
+                m_bRecenterOnReload = true;     // ... and whole: a stool in place of a workbench was a small thing in the picture
                 return {};
             },
-            [this](const std::string& Text) { m_Words.m_Job.Reoffer(Text); m_Edit.m_bCompile = true; } };
+            [this](const std::string& Text) { m_Words.m_Job.Reoffer(Text); m_Edit.m_bCompile = true; m_bRecenterOnReload = true; } };
 
         // The named edits of the parts file (the edit contract): every view changes the file through PartsEdit; the three
         // commands after it only read. The text is read from the file each time: the file is the one thing saved.
@@ -600,6 +602,7 @@ namespace xgeom_static_editor
 
             m_Info.Update(m_GeomRef, m_Document.m_ResourcePath);
             m_Preview.RebuildMaterials(*pGeom);
+            if (m_bRecenterOnReload) { m_bRecenterOnReload = false; m_Preview.m_Settings.Recenter(); }      // another model came by PartsAccept or its Undo
             if (m_Document.m_pDescriptor)
             {
                 const auto& Pre = static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_PreTranslation;
