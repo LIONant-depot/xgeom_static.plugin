@@ -26,6 +26,7 @@
 #include "plugins/xgeom_static.plugin/source/xgeom_static_xgpu_rsc_loader.cpp"      // the resource loader: compiled once, in the host's translation unit
 
 #include <charconv>
+#include <fstream>
 #include <functional>
 
 namespace xgeom_static_editor
@@ -387,6 +388,30 @@ namespace xgeom_static_editor
         {
             // the project's own material instances by name, and how often each name is there (the same rule as FindProjectMaterial)
             std::map<std::string, int> Names;
+            std::map<std::string, std::string> Lacks;       // a material -> the textures it names that were never compiled (it is drawn with the grey grid, and nothing else says why)
+            // (read from the files: the instance's descriptor names its textures as "#instance #type"; a compiled texture lies in the cache under its id)
+            auto Folder = [](std::uint64_t G) { return std::format(L"{:02X}\\{:02X}\\{:X}", G & 0xff, (G >> 8) & 0xff, G); };
+            auto LacksOf = [&](const std::wstring& Descriptors, const std::wstring& Resources, std::uint64_t Instance) -> std::string
+            {
+                std::ifstream In(std::filesystem::path(std::format(L"{}\\MaterialInstance\\{}.desc\\Descriptor.txt", Descriptors, Folder(Instance))));
+                std::string Line, Out;
+                while (std::getline(In, Line))
+                {
+                    if (Line.find("/Texture\"") == std::string::npos) continue;
+                    const auto H = Line.find('#');
+                    if (H == std::string::npos) continue;
+                    std::uint64_t G = 0;
+                    if (std::from_chars(Line.data() + H + 1, Line.data() + Line.size(), G, 16).ec != std::errc() || G == 0) continue;
+                    std::error_code Ec;
+                    if (std::filesystem::exists(std::filesystem::path(std::format(L"{}\\Texture\\{}", Resources, Folder(G))), Ec)) continue;
+                    std::string Name = std::format("{:X}", G);
+                    std::ifstream Info(std::filesystem::path(std::format(L"{}\\Texture\\{}.desc\\Info.txt", Descriptors, Folder(G))));
+                    for (std::string I; std::getline(Info, I);)
+                        if (I.find("\"Info/Name\"") != std::string::npos) { const auto E = I.rfind('"'); const auto B = E == std::string::npos || E == 0 ? std::string::npos : I.rfind('"', E - 1); if (B != std::string::npos && E > B + 1) Name = std::format("\"{}\" ({:X})", I.substr(B + 1, E - B - 1), G); break; }
+                    Out += (Out.empty() ? "" : ", ") + Name;
+                }
+                return Out;
+            };
             for (auto& L : xresource_editor::g_LibMgr.m_mLibraryDB)
             {
                 L.second->m_InfoByTypeDataBase.FindAsReadOnly(xrsc::material_instance_type_guid_v, [&](const std::unique_ptr<xresource_editor::library_db::info_db>& InfoDB)
@@ -397,6 +422,7 @@ namespace xgeom_static_editor
                         if (Info.m_Name.empty() || xresource_editor::library_db::IsVirtual(I.second)) continue;
                         if (!Info.m_RscLinks.empty() && Info.m_RscLinks[0] == xresource_editor::folder::trash_guid_v) continue;
                         ++Names[Info.m_Name];
+                        if (std::string Why = LacksOf(L.second->m_Library.m_UserDescriptorPath, L.second->m_Library.m_ResourcePath, I.first.m_Value); !Why.empty()) Lacks[Info.m_Name] = std::move(Why);
                     }
                 });
             }
@@ -418,6 +444,8 @@ namespace xgeom_static_editor
                                               : It == Names.end() ? std::format("Path \"{}\" is no material of the project; {}", M.m_Path, bFinish ? "its Finish colour is used" : "it is grey")
                                               : It->second > 1    ? std::format("Path \"{}\" is the name of {} materials of the project, so none is taken; {}", M.m_Path, It->second, bFinish ? "its Finish colour is used" : "it is grey")
                                               : std::format("the project's material \"{}\", one repeat of its texture every {:g} m", M.m_Path, M.m_Size);
+                            if (It != Names.end() && It->second == 1) if (const auto Lk = Lacks.find(M.m_Path); Lk != Lacks.end())
+                                Wears += std::format("; BUT it will be drawn with a grey grid: its texture {} was never compiled (open that texture in the editor and compile it, or give the material another)", Lk->second);
                             Out += std::format("  {:<14} {}\n", M.m_Name, Wears);
                         }
                     }
@@ -425,7 +453,7 @@ namespace xgeom_static_editor
             }
             Out += std::format("The project's materials a file can name in Path ({}):\n", Names.size());
             if (Names.empty()) Out += "  none: the project has no material instance of its own, so a parts file can only give plain colours (Finish)\n";
-            for (auto& [Name, n] : Names) Out += n == 1 ? std::format("  {}\n", Name) : std::format("  {}   (there {} times: a name that is there more than once cannot be named)\n", Name, n);
+            for (auto& [Name, n] : Names) if (n == 1 && Lacks.count(Name)) Out += std::format("  {}   (not usable yet: its texture {} was never compiled, it would be drawn with a grey grid)\n", Name, Lacks[Name]); else Out += n == 1 ? std::format("  {}\n", Name) : std::format("  {}   (there {} times: a name that is there more than once cannot be named)\n", Name, n);
             return Out;
         } };
         // Picture: the compiled model alone, drawn into a picture of its own: the size and the direction asked for, no panel, no camera
