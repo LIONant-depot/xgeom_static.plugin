@@ -33,6 +33,8 @@
 #include <cstring>
 #include <cstdint>
 #include <unordered_map>
+#include <functional>
+#include <filesystem>
 
 namespace xparts
 {
@@ -57,6 +59,7 @@ namespace xparts
         std::string     m_Name, m_Shape;
         text3           m_Size, m_Pos, m_Rot;
         std::string     m_Mirror, m_On, m_Material;
+        int             m_iUse = -1;        // >= 0: the part came out of a used file, source::m_Used[m_iUse] (set by ExpandUses)
     };
     struct arg    { std::string m_Part, m_Name, m_Value; };
     struct repeat { std::string m_Part, m_Count; text3 m_Step; std::string m_Turn; };
@@ -64,6 +67,11 @@ namespace xparts
     // Parts that hang on a hinge: written as they are with the hinge at 0 degrees, then turned together by Angle round the Axis through At.
     // Min and Max are how far it may turn (for a game that opens it while playing)
     struct hinge  { std::string m_Name, m_Parts; text3 m_At; std::string m_Axis, m_Angle, m_Min, m_Max; };
+    // A part of shape "use" after ExpandUses: which file, where its floor's middle goes and how far it is turned round Y.
+    // m_iOuter: the use this one sits inside (a used file that uses a file), -1 for one written in the file itself
+    struct used   { std::string m_Part, m_File; int m_iOuter = -1; text3 m_Pos; std::string m_Turn; };
+    // An input of a used file that the using file sets: it must stay inside what the used file allows
+    struct limit  { std::string m_Value, m_What; float m_Min = 0, m_Max = 0; };
     struct source
     {
         std::string                 m_Name;
@@ -81,6 +89,11 @@ namespace xparts
         std::vector<repeat>         m_Repeats;
         std::vector<hinge>          m_Hinges;
         std::vector<group>          m_Groups;
+        // Filled by ExpandUses (Load calls it): the parts of shape "use" are gone from m_Parts, the parts of the files they name stand
+        // in their place as "<the part's name>/<their name>", and the inputs of those files are values "<the part's name>__<input>"
+        std::vector<used>           m_Used;
+        std::vector<limit>          m_Limits;
+        std::vector<std::string>    m_Files;        // every file that was read for a "use", for whoever must know what the model depends on
     };
 
     struct box
@@ -883,6 +896,140 @@ namespace xparts
     //----------------------------------------------------------------------------------------------
     // Evaluate: the parameters (with a slider's values over them), every part's shape and copies, the checks
     //----------------------------------------------------------------------------------------------
+    // The part a line of the file stands for: "drawer1/front" came out of the line "drawer1"
+    inline std::string LinePartOf( const std::string& Name ) { const auto i = Name.find( '/' ); return i == std::string::npos ? Name : Name.substr( 0, i ); }
+
+    // One file used in another. A part of shape "use" with the Arg file is taken out of S, and the parts of that file are put in
+    // its place. Read: file name as written -> "" and the source of that file with its own uses already expanded, or what is wrong.
+    // -> "" or what is wrong, said about the part that uses.
+    // The first version is narrow on purpose (areas/art/plans/shape_contract_2026-12-30.md, "One file used in another"):
+    // the used model is placed by Pos and turned round Y only; it has no Mirror, On, Repeat, Group or Hinge of its own line, and
+    // a file with hinges cannot be used yet.
+    inline std::string ExpandUses( source& S, const std::function<std::string( const std::string&, source& )>& Read )
+    {
+        bool Any = false; for( auto& P : S.m_Parts ) Any |= P.m_Shape == "use";
+        if( !Any ) return {};
+        auto isName = []( const std::string& N ) { if( N.empty() || std::isdigit( static_cast<unsigned char>( N[0] ) ) ) return false; for( char c : N ) if( !( std::isalnum( static_cast<unsigned char>( c ) ) || c == '_' ) ) return false; return true; };
+        // every name of Names that stands in the formula gets Pre in front
+        auto Rewrite = []( const std::string& F, const std::set<std::string>& Names, const std::string& Pre )
+        {
+            std::string Out;
+            for( std::size_t i = 0; i < F.size(); )
+            {
+                const auto c = static_cast<unsigned char>( F[i] );
+                if( !( std::isalpha( c ) || c == '_' ) )
+                {
+                    // a number may hold letters (1e-3): pass it whole
+                    if( std::isdigit( c ) || c == '.' ) { std::size_t j = i; while( j < F.size() && ( std::isalnum( static_cast<unsigned char>( F[j] ) ) || F[j] == '.' || ( ( F[j] == '-' || F[j] == '+' ) && ( F[j - 1] == 'e' || F[j - 1] == 'E' ) && j > i ) ) ) ++j; Out += F.substr( i, j - i ); i = j; continue; }
+                    Out += F[i++]; continue;
+                }
+                std::size_t j = i; while( j < F.size() && ( std::isalnum( static_cast<unsigned char>( F[j] ) ) || F[j] == '_' ) ) ++j;
+                const std::string N = F.substr( i, j - i );
+                if( Names.count( N ) ) Out += Pre;
+                Out += N; i = j;
+            }
+            return Out;
+        };
+
+        std::vector<part> Parts;
+        std::vector<arg>  Args;
+        std::set<std::string> UseNames;
+        for( auto& P : S.m_Parts ) if( P.m_Shape == "use" ) UseNames.insert( P.m_Name );
+        for( auto& R : S.m_Repeats ) if( UseNames.count( R.m_Part ) ) return std::format( "part '{}' is a used file, and a Repeat cannot copy one yet: write a second line that uses the file", R.m_Part );
+        for( auto& G : S.m_Groups ) for( auto& W : details::Words( G.m_Parts ) ) if( UseNames.count( W ) ) return std::format( "group '{}' names '{}', which is a used file: a group cannot hold one yet", G.m_Name, W );
+        for( auto& H : S.m_Hinges ) for( auto& W : details::Words( H.m_Parts ) ) if( UseNames.count( W ) ) return std::format( "hinge '{}' names '{}', which is a used file: a hinge cannot hold one yet", H.m_Name, W );
+        for( auto& A : S.m_Args ) if( !UseNames.count( A.m_Part ) ) Args.push_back( A );
+
+        for( auto& P : S.m_Parts )
+        {
+            if( P.m_Shape != "use" ) { Parts.push_back( P ); continue; }
+            const std::string Where = std::format( "part '{}'", P.m_Name );
+            if( !isName( P.m_Name ) ) return std::format( "{} uses a file, so its name is put in front of that file's names: it may hold letters, digits and _ only, and not start with a digit", Where );
+            std::string File, If; std::map<std::string, std::string> Sets;
+            for( auto& A : S.m_Args ) if( A.m_Part == P.m_Name )
+            {
+                if( A.m_Name == "file" ) File = A.m_Value;
+                else if( A.m_Name == "if" ) If = A.m_Value;
+                else if( A.m_Name == "cuts" || A.m_Name == "collide" ) return std::format( "{}: the Arg {} cannot stand on a used file; it belongs to a part inside that file", Where, A.m_Name );
+                else if( Sets.count( A.m_Name ) ) return std::format( "{}: the Arg {} is there twice", Where, A.m_Name );
+                else Sets[A.m_Name] = A.m_Value;
+            }
+            if( File.empty() ) return std::format( "{}: the shape use needs the Arg file, the parts file it is made from (next to this one, or a path from this one's folder)", Where );
+            for( int a = 0; a < 3; ++a ) if( P.m_Size[a] != "0" ) return std::format( "{}: a used file has its own size; write Size \"0\" \"0\" \"0\" and change its inputs with Arg lines", Where );
+            if( P.m_Rot[0] != "0" || P.m_Rot[2] != "0" ) return std::format( "{}: a used file can be turned round Y only for now; its Rot must be \"0\" \"<degrees>\" \"0\"", Where );
+            if( !details::Words( P.m_Mirror ).empty() ) return std::format( "{}: a used file cannot be mirrored yet; its Mirror must be \"-\"", Where );
+            if( !details::Words( P.m_On ).empty() ) return std::format( "{}: a used file has no On of its own; its On must be \"-\". The check that nothing floats still holds for every part in it", Where );
+            if( P.m_Material != "-" ) return std::format( "{}: a used file brings its own materials; its Material must be \"-\". A material of this file with the same name as one of the used file replaces it", Where );
+
+            source C;
+            if( auto Err = Read( File, C ); !Err.empty() ) return std::format( "{} uses '{}', {}", Where, File, Err );
+            if( !C.m_Hinges.empty() ) return std::format( "{} uses '{}', which has a hinge ('{}'): a file with hinges cannot be used in another yet", Where, File, C.m_Hinges[0].m_Name );
+
+            const std::string PreV = P.m_Name + "__", PreP = P.m_Name + "/";
+            std::set<std::string> Names; std::string Inputs;
+            for( auto& Pa : C.m_Params ) { Names.insert( Pa.m_Name ); Inputs += ( Inputs.empty() ? "" : ", " ) + Pa.m_Name; }
+            for( auto& V : C.m_Values )  Names.insert( V.m_Name );
+            for( auto& [N, F] : Sets ) if( !std::any_of( C.m_Params.begin(), C.m_Params.end(), [&]( auto& Pa ){ return Pa.m_Name == N; } ) )
+                return std::format( "{}: '{}' has no input '{}'. Its inputs: {}", Where, File, N, Inputs.empty() ? "none" : Inputs );
+            auto Re  = [&]( const std::string& F ) { return Rewrite( F, Names, PreV ); };
+            auto Re3 = [&]( const text3& T ) { return text3{ Re( T[0] ), Re( T[1] ), Re( T[2] ) }; };
+            auto PreWords = [&]( const std::string& L ) { std::string Out; for( auto& W : details::Words( L ) ) { Out += ( Out.empty() ? "" : " " ) + PreP + W; } return Out.empty() ? std::string( "-" ) : Out; };
+
+            const int iUse = int( S.m_Used.size() );
+            S.m_Used.push_back( { P.m_Name, File, -1, P.m_Pos, P.m_Rot[1] } );
+            for( auto& U : C.m_Used ) S.m_Used.push_back( { PreP + U.m_Part, U.m_File, U.m_iOuter < 0 ? iUse : U.m_iOuter + iUse + 1, Re3( U.m_Pos ), Re( U.m_Turn ) } );
+            for( auto& Pa : C.m_Params )
+            {
+                const bool isSet = Sets.count( Pa.m_Name ) != 0;
+                S.m_Values.push_back( { PreV + Pa.m_Name, isSet ? "(" + Sets[Pa.m_Name] + ")" : std::format( "{}", Pa.m_Value ) } );
+                if( isSet ) S.m_Limits.push_back( { PreV + Pa.m_Name, std::format( "{}: the input '{}' of '{}'", Where, Pa.m_Name, File ), Pa.m_Min, Pa.m_Max } );
+            }
+            for( auto& V : C.m_Values )  S.m_Values.push_back( { PreV + V.m_Name, Re( V.m_Formula ) } );
+            for( auto& L : C.m_Limits )  S.m_Limits.push_back( { PreV + L.m_Value, L.m_What, L.m_Min, L.m_Max } );
+            for( auto& Mt : C.m_Materials ) if( !std::any_of( S.m_Materials.begin(), S.m_Materials.end(), [&]( auto& Have ){ return Have.m_Name == Mt.m_Name; } ) )
+            {
+                S.m_Materials.push_back( Mt );
+                for( auto& F : C.m_Finishes ) if( F.m_Material == Mt.m_Name ) S.m_Finishes.push_back( F );
+            }
+            for( auto& Pr : C.m_Profiles ) S.m_Profiles.push_back( { PreP + Pr.m_Name, Re( Pr.m_R ), Re( Pr.m_Y ) } );
+            for( auto& Pt : C.m_Paths )    S.m_Paths.push_back( { PreP + Pt.m_Name, Re3( Pt.m_Point ) } );
+            for( auto Cp : C.m_Parts )
+            {
+                Cp.m_Name = PreP + Cp.m_Name; Cp.m_Size = Re3( Cp.m_Size ); Cp.m_Pos = Re3( Cp.m_Pos ); Cp.m_Rot = Re3( Cp.m_Rot );
+                // where it stands is the using file's matter: "floor" is dropped, the names are the used file's own
+                std::string On;
+                for( auto& W : details::Words( Cp.m_On ) )
+                {
+                    if( W == "floor" ) continue;
+                    const auto c = W.find( ':' );
+                    On += ( On.empty() ? "" : " " ) + ( c == std::string::npos ? PreP + W : W.substr( 0, c + 1 ) + PreP + W.substr( c + 1 ) );
+                }
+                Cp.m_On = On.empty() ? "-" : On;
+                Cp.m_iUse = Cp.m_iUse < 0 ? iUse : Cp.m_iUse + iUse + 1;
+                Parts.push_back( std::move( Cp ) );
+            }
+            std::set<std::string> HasIf;
+            for( auto A : C.m_Args )
+            {
+                A.m_Part = PreP + A.m_Part;
+                if( A.m_Name == "cuts" ) A.m_Value = PreWords( A.m_Value );
+                else if( A.m_Name == "profile" || A.m_Name == "path" ) A.m_Value = PreP + A.m_Value;
+                else A.m_Value = Re( A.m_Value );
+                if( A.m_Name == "if" ) { HasIf.insert( A.m_Part ); if( !If.empty() ) A.m_Value = "(" + If + ")*(" + A.m_Value + ")"; }
+                Args.push_back( std::move( A ) );
+            }
+            if( !If.empty() ) for( auto& Cp : C.m_Parts ) if( !HasIf.count( PreP + Cp.m_Name ) ) Args.push_back( { PreP + Cp.m_Name, "if", If } );
+            for( auto R : C.m_Repeats ) { R.m_Part = PreP + R.m_Part; R.m_Count = Re( R.m_Count ); R.m_Step = Re3( R.m_Step ); R.m_Turn = Re( R.m_Turn ); S.m_Repeats.push_back( std::move( R ) ); }
+            for( auto G : C.m_Groups )  { G.m_Name = PreP + G.m_Name; G.m_Parts = PreWords( G.m_Parts ); G.m_Pos = Re3( G.m_Pos ); G.m_Count = Re( G.m_Count ); G.m_Step = Re3( G.m_Step ); G.m_Turn = Re( G.m_Turn ); S.m_Groups.push_back( std::move( G ) ); }
+            S.m_Files.push_back( File );
+            for( auto& F : C.m_Files ) S.m_Files.push_back( F );
+            S.m_Version = std::max( S.m_Version, C.m_Version );
+        }
+        S.m_Parts = std::move( Parts );
+        S.m_Args  = std::move( Args );
+        return {};
+    }
+
     inline model Evaluate( const source& S, const std::map<std::string, float>& Sliders = {} )
     {
         using namespace details;
@@ -911,6 +1058,9 @@ namespace xparts
             Values[V.m_Name] = v;
         }
         for( auto& [Name, v] : Sliders ) if( !std::any_of( S.m_Params.begin(), S.m_Params.end(), [&]( auto& P ){ return P.m_Name == Name; } ) ) Bad( std::format( "'{}' is not a parameter of this model", Name ) );
+        // An input of a used file, set by this one, stays inside what the used file allows
+        for( auto& L : S.m_Limits ) if( auto It = Values.find( L.m_Value ); It != Values.end() && ( It->second < L.m_Min - 1.0e-6f || It->second > L.m_Max + 1.0e-6f ) )
+            Bad( std::format( "{} is {}, outside what that file allows ({} to {})", L.m_What, It->second, L.m_Min, L.m_Max ) );
 
         // A warning: a parameter or a value whose name stands in no formula of the file. It changes nothing, which is seldom meant
         // (a board was deleted and its slider stayed). The value 'colliders' is read by the collision shapes, not by a formula.
@@ -936,6 +1086,8 @@ namespace xparts
             for( auto& R : S.m_Repeats )  { Names( R.m_Count ); Names3( R.m_Step ); Names( R.m_Turn ); }
             for( auto& H : S.m_Hinges )   { Names3( H.m_At ); Names( H.m_Angle ); Names( H.m_Min ); Names( H.m_Max ); }
             for( auto& G : S.m_Groups )   { Names3( G.m_Pos ); Names( G.m_Count ); Names3( G.m_Step ); Names( G.m_Turn ); }
+            for( auto& U : S.m_Used )     { Names3( U.m_Pos ); Names( U.m_Turn ); }
+            if( !S.m_Used.empty() ) for( auto& V : S.m_Values ) if( V.m_Name.find( "__" ) != std::string::npos ) Used.insert( V.m_Name );      // a used file's own names: its own matter
             for( auto& P : S.m_Params ) if( !Used.count( P.m_Name ) ) M.m_Warnings.push_back( std::format( "parameter '{}' changes nothing: no formula in the file uses it", P.m_Name ) );
             for( auto& V : S.m_Values ) if( !Used.count( V.m_Name ) && V.m_Name != "colliders" ) M.m_Warnings.push_back( std::format( "value '{}' changes nothing: no formula in the file uses it", V.m_Name ) );
         }
@@ -967,6 +1119,14 @@ namespace xparts
             if( !( F.m_Glow >= 0.0f && F.m_Glow <= 1.0f ) ) Bad( std::format( "Finish of '{}': Glow {} is outside 0 to 1 (0 not lit, above 0 lit by itself)", F.m_Material, F.m_Glow ) );
             if( !( F.m_Opacity >= 0.02f && F.m_Opacity <= 1.0f ) ) Bad( std::format( "Finish of '{}': Opacity {} is outside 0.02 to 1 (1 solid, below 1 see-through; a part nobody should see is left out with if)", F.m_Material, F.m_Opacity ) );
             for( float v : { F.m_R, F.m_G, F.m_B, F.m_Rough, F.m_Metal } ) if( !( v >= 0.0f && v <= 1.0f ) ) { Bad( std::format( "Finish of '{}': {} is outside 0 to 1 (colour, Rough and Metal all go from 0 to 1)", F.m_Material, v ) ); break; }
+        }
+
+        // Where each used file stands: its floor's middle, and its turn round Y
+        std::vector<vec3> UsePos( S.m_Used.size(), vec3{ 0, 0, 0 } ); std::vector<float> UseTurn( S.m_Used.size(), 0.0f );
+        for( std::size_t i = 0; i < S.m_Used.size(); ++i )
+        {
+            const std::string Where = std::format( "part '{}'", S.m_Used[i].m_Part );
+            Three( S.m_Used[i].m_Pos, UsePos[i], Where + " Pos" ); Number( S.m_Used[i].m_Turn, UseTurn[i], Where + " Rot Y" );
         }
 
         std::map<std::string, int> PartIndex;
@@ -1207,7 +1367,8 @@ namespace xparts
                 }
                 if( Ok ) { Tube( Mesh, Points, Size[0] * 0.5f, Bend, Sides ); EndA = Points.front(); EndB = Points.back(); }
             }
-            else { Bad( std::format( "{}: shape '{}' is not known (box, wedge, cyl, sphere, ring, lathe, tube)", Where, P.m_Shape ) ); Ok = false; }
+            else if( P.m_Shape == "use" ) { Bad( std::format( "{}: the file it uses was not read (a use is taken apart when the file is loaded)", Where ) ); Ok = false; }
+            else { Bad( std::format( "{}: shape '{}' is not known (box, wedge, cyl, sphere, ring, lathe, tube, use)", Where, P.m_Shape ) ); Ok = false; }
 
             // A part with the Arg cuts takes away: it is not in the model, its shape is taken out of the parts the Arg names
             const bool isCutter = Args.count( "cuts" ) != 0;
@@ -1287,7 +1448,8 @@ namespace xparts
                 const hinge_at* pHinge = HingeOf.count( P.m_Name ) ? &M.m_Hinges[HingeOf[P.m_Name]] : nullptr;
                 vec3 HingeDeg = { 0, 0, 0 }; if( pHinge ) HingeDeg[pHinge->m_Axis] = pHinge->m_Angle;
                 So.m_iHinge     = pHinge ? HingeOf[P.m_Name] : -1;
-                const bool isTurned = C.m_Rot[0] != 0 || C.m_Rot[1] != 0 || C.m_Rot[2] != 0 || std::fmod( std::abs( C.m_TurnY + G.m_Turn ), 180.0f ) != 0 || ( pHinge && std::fmod( std::abs( pHinge->m_Angle ), 180.0f ) != 0 );
+                float UseTurns = 0; for( int u = P.m_iUse; u >= 0 && u < int( S.m_Used.size() ); u = S.m_Used[std::size_t( u )].m_iOuter ) UseTurns += UseTurn[std::size_t( u )];
+                const bool isTurned = C.m_Rot[0] != 0 || C.m_Rot[1] != 0 || C.m_Rot[2] != 0 || std::fmod( std::abs( C.m_TurnY + G.m_Turn + UseTurns ), 180.0f ) != 0 || ( pHinge && std::fmod( std::abs( pHinge->m_Angle ), 180.0f ) != 0 );
                 So.m_isPlainBox = P.m_Shape == "box" && !isTurned;
                 So.m_isBox      = P.m_Shape == "box";
                 So.m_Round = Round; So.m_Collide = int( Collide ); So.m_Volume = Volume;
@@ -1303,6 +1465,12 @@ namespace xparts
                     if( pHinge ) V = isDirection ? details::Turn( V, HingeDeg ) : Add( pHinge->m_At, details::Turn( Sub( V, pHinge->m_At ), HingeDeg ) );      // it hangs on a hinge: turned round the hinge's line
                     if( !isDirection ) V = Add( V, G.m_Off );
                     V = details::Turn( V, { 0, G.m_Turn, 0 } );
+                    // a part out of a used file: turned and placed with that file, from the innermost use outwards
+                    for( int u = P.m_iUse; u >= 0 && u < int( S.m_Used.size() ); u = S.m_Used[std::size_t( u )].m_iOuter )
+                    {
+                        V = details::Turn( V, { 0, UseTurn[std::size_t( u )], 0 } );
+                        if( !isDirection ) V = Add( V, UsePos[std::size_t( u )] );
+                    }
                     return V;
                 };
                 So.m_Corners.reserve( Mesh.m_Corners.size() );
@@ -1477,7 +1645,39 @@ namespace xparts
 namespace xparts
 {
     // -> "" or what is wrong with the file
+    inline std::string LoadOne( source& S, std::wstring_view FileName );
+    namespace details
+    {
+        inline std::string LoadWithUses( source& S, const std::filesystem::path& File, std::vector<std::filesystem::path>& Way )
+        {
+            if( auto Err = LoadOne( S, File.wstring() ); !Err.empty() ) return Err;
+            Way.push_back( File );
+            auto Err = ExpandUses( S, [&]( const std::string& Name, source& C ) -> std::string
+            {
+                std::error_code Ec;
+                const auto Full = ( File.parent_path() / std::filesystem::path( Name ) ).lexically_normal();
+                if( !std::filesystem::exists( Full, Ec ) ) return std::format( "which is not there (looked for {})", Full.string() );
+                for( auto& W : Way ) if( std::filesystem::equivalent( W, Full, Ec ) )
+                {
+                    std::string Chain; for( auto& X : Way ) Chain += X.filename().string() + " uses ";
+                    return std::format( "and that goes round in a circle: {}{}", Chain, Full.filename().string() );
+                }
+                if( auto E = LoadWithUses( C, Full, Way ); !E.empty() ) return std::format( "which cannot be used: {}", E );
+                for( auto& F : C.m_Files ) F = ( std::filesystem::path( Name ).parent_path() / F ).lexically_normal().generic_string();     // as seen from this file's folder
+                return {};
+            } );
+            Way.pop_back();
+            return Err;
+        }
+    }
+    // -> "" or what is wrong with the file. The files it uses (shape "use") are read from its folder and put in (ExpandUses).
     inline std::string Load( source& S, std::wstring_view FileName )
+    {
+        std::vector<std::filesystem::path> Way;
+        return details::LoadWithUses( S, std::filesystem::path( FileName ), Way );
+    }
+    // One file alone, as it is written: a part of shape "use" stays one part
+    inline std::string LoadOne( source& S, std::wstring_view FileName )
     {
         S = {};
         xtextfile::stream File;
@@ -1697,6 +1897,7 @@ namespace xparts
             if( In ) for( auto& C : S.m_Parts ) if( C.m_Name == A.m_Part ) for( auto* p3 : { &C.m_Size, &C.m_Pos, &C.m_Rot } ) for( auto& F : *p3 ) Take( F );
         }
         for( auto& R : S.m_Repeats ) if( R.m_Part == P.m_Name ) { Take( R.m_Count ); for( auto& F : R.m_Step ) Take( F ); Take( R.m_Turn ); }
+        for( int u = P.m_iUse; u >= 0 && u < int( S.m_Used.size() ); u = S.m_Used[std::size_t( u )].m_iOuter ) { for( auto& F : S.m_Used[std::size_t( u )].m_Pos ) Take( F ); Take( S.m_Used[std::size_t( u )].m_Turn ); }
         for( auto& H : S.m_Hinges )
         {
             bool In = false; for( auto& W : details::Words( H.m_Parts ) ) In |= W == P.m_Name;

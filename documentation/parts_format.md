@@ -46,7 +46,7 @@ any number between Min and Max, also 4.5: a parameter that counts things needs `
 ## A part
 
 - `Name`: your name for it. Names are used by `On`, `Arg` and `Repeat`.
-- `Shape`: one of the seven below.
+- `Shape`: one of the eight below.
 - `Size`: the part's own width (X), height (Y) and depth (Z), before it is turned.
 - `Pos`: where its centre is.
 - `Rot`: degrees it is turned round X, then round Y, then round Z, about its own centre. `"0" "0" "0"` for none.
@@ -76,6 +76,7 @@ any number between Min and Max, also 4.5: a parameter that counts things needs `
 | `ring` | a ring lying flat (its hole points up): its outer width (X), the thickness of its round bar, its outer depth (Z) | `sides` (default 24), `section`: the sides of the bar's own round section (default 8) |
 | `lathe` | the box the turned shape fills: width, height, depth | `profile` (required): the name of an outline. `sides` (default 24). `sweep`: degrees, under 360 for a part of a turn |
 | `tube` | its thickness, then `"0" "0"` | `path` (required): the name of a path. `bend`: the radius corners are rounded with, 0 for sharp. `sides` (default 12) |
+| `use` | `"0" "0" "0"`: the used model has its own size | `file` (required): another parts file. Every other Arg sets one input of that file. See "Using another parts file as a part" |
 
 Every shape also has the Arg `if`: the part is only there when the formula is not 0 (for a part that a parameter switches on).
 
@@ -145,6 +146,48 @@ What the checker says:
 
 Not there yet: a tube that is cut keeps its collision uncut, and a round cutter leaves a square opening in the collision,
 a little larger than the round one seen.
+
+## Using another parts file as a part
+
+A part of shape `use` is a whole parts file. Two drawers of different widths out of one file:
+
+```
+[ Part : 2 ]
+{ Name:s    Shape:s  Size:sss      Pos:sss                        Rot:sss      Mirror:s  On:s  Material:s }
+  "wide"    "use"    "0" "0" "0"   "-0.3" "0.58" "0.03"           "0" "0" "0"  "-"       "-"   "-"
+  "narrow"  "use"    "0" "0" "0"   "0.4" "0.58" "0.03"            "0" "0" "0"  "-"       "-"   "-"
+
+[ Arg : 4 ]
+{ Part:s    Name:s   Value:s }
+  "wide"    "file"   "drawer.xparts"
+  "wide"    "width"  "0.7"
+  "narrow"  "file"   "drawer.xparts"
+  "narrow"  "width"  "length - 0.82"
+```
+
+- `file`: the parts file, looked for from the folder of this file.
+- Every other Arg sets one input (a `Param`) of that file with a formula of this file. Inputs you do not set keep that
+  file's own values. A value outside that file's Min and Max is refused.
+- `Pos` is where the used model's floor middle goes. `Rot` turns it round Y only. `Size` is `"0" "0" "0"`: the model has its
+  own size. `Mirror`, `On` and `Material` are `"-"`.
+- Its parts are called `wide/front`, `wide/side.0` ... Another part can stand on one (`On "wide/side"`) or be cut out of one.
+- A material of the used file with the same name as one of this file is this file's: give the desk a material `wood` and
+  its drawers are of the desk's wood.
+- The used file's parts count for this file's triangle budget and promised size. Nothing in it may float here either.
+- `if` on the line switches the whole used model on and off.
+- To change one drawer, change its Arg lines. To change all drawers, change `drawer.xparts`.
+
+| Message | What to do |
+|---|---|
+| "part 'a' uses 'x.xparts', which is not there (looked for ...)" | Check the name; it is looked for next to this file |
+| "... and that goes round in a circle: a.xparts uses b.xparts uses a.xparts" | A file cannot be inside itself |
+| "'drawer.xparts' has no input 'widht'. Its inputs: width, depth, height" | Use one of the names listed |
+| "the input 'width' of 'drawer.xparts' is 1.58, outside what that file allows (0.2 to 1)" | Change the formula, or widen the range in the used file |
+
+Not yet: a used file with hinges; Mirror, a Repeat, a Group or a Hinge on the line that uses; turning round X or Z.
+
+In the editor the line that uses a file is one box in the graph, with the file's name on it and a second frame round it. A
+click on any part of the used model picks that line. When the used file is saved, every model that uses it is made again.
 
 ## Repeats
 

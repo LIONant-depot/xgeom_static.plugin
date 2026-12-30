@@ -250,6 +250,48 @@ namespace xparts_edit
             return pN && D.Value( W, pN->m_First ) == "cuts";
         }
 
+        // A third kind of Arg line: Name "file", the parts file a part of shape "use" is made from. Its Value is a file name.
+        inline bool isFile( const doc& D, const row& W ) noexcept
+        {
+            const record* pA = D.Record( "Arg" ); const column* pN = pA ? doc::Column( *pA, "Name" ) : nullptr;
+            return pN && D.Value( W, pN->m_First ) == "file";
+        }
+        // The words of a list of parts (spaces or commas between), and the part of this file each one names:
+        // "all:leg" and "same:leg" name leg, "rail.1" names rail, "drawer1/front" (a part inside a used file) names drawer1.
+        struct part_word { std::size_t m_Begin, m_End, m_HeadBegin, m_HeadEnd; };
+        inline std::vector<part_word> PartWords( std::string_view V )
+        {
+            std::vector<part_word> L;
+            for( std::size_t i = 0; i < V.size(); )
+            {
+                if( V[i] == ' ' || V[i] == ',' || V[i] == '\t' ) { ++i; continue; }
+                std::size_t e = i; while( e < V.size() && V[e] != ' ' && V[e] != ',' && V[e] != '\t' ) ++e;
+                std::size_t b = i; if( const auto c = V.substr( i, e - i ).find( ':' ); c != std::string_view::npos ) b = i + c + 1;
+                std::size_t h = b; while( h < e && V[h] != '/' && V[h] != '.' ) ++h;
+                L.push_back( { i, e, b, h } ); i = e;
+            }
+            return L;
+        }
+        // Old -> New wherever a word of the list names the part Old (also as all:Old, Old.1, Old/inner)
+        inline std::string ReplacePart( std::string_view V, std::string_view Old, std::string_view New, bool& bChanged )
+        {
+            std::string Out; std::size_t Last = 0;
+            for( auto& W : PartWords( V ) )
+            {
+                if( V.substr( W.m_HeadBegin, W.m_HeadEnd - W.m_HeadBegin ) != Old ) continue;
+                Out.append( V.substr( Last, W.m_HeadBegin - Last ) ); Out.append( New ); Last = W.m_HeadEnd; bChanged = true;
+            }
+            Out.append( V.substr( Last ) );
+            return Out;
+        }
+        // -> the first word of the list that names a part inside the used file Name ("Name/inner"), or nothing
+        inline std::string_view InsideOf( std::string_view V, std::string_view Name )
+        {
+            for( auto& W : PartWords( V ) )
+                if( V.substr( W.m_HeadBegin, W.m_HeadEnd - W.m_HeadBegin ) == Name && W.m_HeadEnd < W.m_End && V[W.m_HeadEnd] == '/' ) return V.substr( W.m_HeadBegin, W.m_End - W.m_HeadBegin );
+            return {};
+        }
+
         // The part named in a cell: "all:leg" names leg.
         inline std::string_view PartIn( std::string_view V ) noexcept { return V.substr( 0, 4 ) == "all:" ? V.substr( 4 ) : V; }
     }
@@ -335,6 +377,7 @@ namespace xparts_edit
             {
                 Each( W.m_pRecord, W.m_pColumn, [&]( std::string_view V, std::string& Out )
                 {
+                    if( std::string_view( W.m_pColumn ) == "On" ) { bool b = false; Out = details::ReplacePart( V, Old, New, b ); return b; }     // several words, and parts inside a used file
                     if( details::PartIn( V ) != Old ) return false;
                     Out = std::string( V.substr( 0, V.size() - Old.size() ) ) + std::string( New ); return true;
                 });
@@ -344,14 +387,14 @@ namespace xparts_edit
             {
                 Each( W.m_pRecord, W.m_pColumn, [&]( std::string_view V, std::string& Out )
                 {
-                    bool b = false; Out = details::ReplaceWord( V, Old, New, b ); return b;
+                    bool b = false; Out = details::ReplacePart( V, Old, New, b ); return b;
                 });
                 Work.Index();
             }
             Each( "Arg", "Value", [&]( std::string_view V, std::string& Out )       // the parts a cutter is taken out of
             {
                 if( !details::isCuts( Work, *pNow ) ) return false;
-                bool b = false; Out = details::ReplaceWord( V, Old, New, b ); return b;
+                bool b = false; Out = details::ReplacePart( V, Old, New, b ); return b;
             });
             Work.Index();
         }
@@ -366,7 +409,7 @@ namespace xparts_edit
             {
                 Each( W.m_pRecord, W.m_pColumn, [&]( std::string_view V, std::string& Out )
                 {
-                    if( std::string_view( W.m_pRecord ) == "Arg" && details::isCuts( Work, *pNow ) ) return false;     // names of parts, not a formula
+                    if( std::string_view( W.m_pRecord ) == "Arg" && ( details::isCuts( Work, *pNow ) || details::isFile( Work, *pNow ) ) ) return false;     // names of parts or of a file, not a formula
                     bool b = false; Out = details::ReplaceWord( V, Old, New, b ); return b;
                 });
                 Work.Index();
@@ -380,7 +423,8 @@ namespace xparts_edit
     }
 
     //--------------------------------------------------------------------------------------------------------------------
-    // COPY A PART: a new line after the last part, the same as the line of Like but for the name. Where the copy stands is
+    // COPY A PART: a new line after the last part, the same as the line of Like but for the name, and a copy of each of its
+    // Arg lines after the last Arg line. Where the copy stands is
     // then a Set of its Pos; until then the checker will say that it is hidden inside the one it was copied from.
     //--------------------------------------------------------------------------------------------------------------------
     inline result CopyPart( doc& D, std::string_view Like, std::string_view NewName, std::string_view MadeFor = {} )
@@ -399,7 +443,31 @@ namespace xparts_edit
         details::SetCount( D, Header, Count + 1 );
         D.Index();
         R.m_bOk = true; R.m_Lines = { Header + 1, After + 2 };
-        R.m_Words = "a new part " + std::string(NewName) + ", a copy of " + std::string(Like);
+        // Its Arg lines come with it: without them a copy is another thing (a tube without its path, a used file without its
+        // file, a part that takes away turned into a solid one)
+        std::size_t nArgs = 0;
+        if( const record* pA = D.Record( "Arg" ) ) if( const column* pP = doc::Column( *pA, "Part" ) )
+        {
+            std::vector<std::string> New;
+            for( auto& W : pA->m_Rows ) if( D.Value( W, pP->m_First ) == Like )
+            {
+                std::string L = D.m_Lines[W.m_Line]; const cell C = W.m_Cells[pP->m_First];
+                L.replace( C.m_Begin, C.m_End - C.m_Begin, "\"" + std::string(NewName) + "\"" );
+                if( L.empty() || L.back() != '\n' ) L += '\n';
+                New.push_back( std::move( L ) );
+            }
+            if( !New.empty() )
+            {
+                const std::size_t Last = pA->m_Rows.back().m_Line, ArgHeader = pA->m_Header, ArgCount = pA->m_Rows.size();
+                if( D.m_Lines[Last].empty() || D.m_Lines[Last].back() != '\n' ) D.m_Lines[Last] += '\n';
+                D.m_Lines.insert( D.m_Lines.begin() + Last + 1, New.begin(), New.end() );
+                details::SetCount( D, ArgHeader, ArgCount + New.size() );
+                R.m_Lines.push_back( ArgHeader + 1 ); for( std::size_t i = 0; i < New.size(); ++i ) R.m_Lines.push_back( Last + 2 + i );
+                nArgs = New.size();
+                D.Index();
+            }
+        }
+        R.m_Words = "a new part " + std::string(NewName) + ", a copy of " + std::string(Like) + ( nArgs ? " with its " + std::to_string( nArgs ) + ( nArgs == 1 ? " Arg line" : " Arg lines" ) : std::string() );
         return R;
     }
 
@@ -416,8 +484,20 @@ namespace xparts_edit
         const row*    pW = D.Row( *pR, Name );     if( !pW ) return details::Fail( "there is no part called " + std::string(Name) );
         if( const column* pOn = doc::Column( *pR, "On" ) )
             for( auto& W : pR->m_Rows )
-                if( &W != pW && details::PartIn( D.Value( W, pOn->m_First ) ) == Name )
-                    return details::Fail( "part " + std::string( D.Value( W, 0 ) ) + " stands on " + std::string(Name) + "; give it something else to stand on first" );
+            {
+                if( &W == pW ) continue;
+                const std::string_view On = D.Value( W, pOn->m_First );
+                for( auto& Wd : details::PartWords( On ) ) if( On.substr( Wd.m_HeadBegin, Wd.m_HeadEnd - Wd.m_HeadBegin ) == Name )
+                    return details::Fail( "part " + std::string( D.Value( W, 0 ) ) + " stands on " + std::string( On.substr( Wd.m_HeadBegin, Wd.m_End - Wd.m_HeadBegin ) ) + "; give it something else to stand on first" );
+            }
+        // A part inside it (it is a used file) that a hinge, a group or a part that takes away names: that is the person's choice too
+        for( auto& L : details::s_PartLists )
+            if( const record* pO = D.Record( L.m_pRecord ) ) if( const column* pC = doc::Column( *pO, L.m_pColumn ) )
+                for( auto& W : pO->m_Rows ) if( const auto In = details::InsideOf( D.Value( W, pC->m_First ), Name ); !In.empty() )
+                    return details::Fail( std::string( L.m_pRecord ) + " " + std::string( D.Value( W, 0 ) ) + " names " + std::string( In ) + ", a part inside " + std::string(Name) + "; change that first" );
+        if( const record* pA = D.Record( "Arg" ) ) if( const column* pV = doc::Column( *pA, "Value" ) )
+            for( auto& W : pA->m_Rows ) if( details::isCuts( D, W ) && D.Value( W, 0 ) != Name ) if( const auto In = details::InsideOf( D.Value( W, pV->m_First ), Name ); !In.empty() )
+                return details::Fail( "part " + std::string( D.Value( W, 0 ) ) + " is cut out of " + std::string( In ) + ", a part inside " + std::string(Name) + "; change that first" );
 
         struct gone { std::size_t m_Header; std::size_t m_Left; };
         struct less { std::size_t m_Line; cell m_Cell; std::string m_New; };
@@ -482,7 +562,7 @@ namespace xparts_edit
     enum class node_kind : std::uint8_t { PARAM, VALUE, MATERIAL, PART, MODEL };
     enum class role      : std::uint8_t { FORMULA, STANDS_ON, MATERIAL, OUTPUT, CUTS };      // CUTS: from a part that takes away to a part it is taken out of
 
-    struct node { node_kind m_Kind; std::string m_Name; std::size_t m_Line = 0; };            // m_Line from 1; 0 for the model
+    struct node { node_kind m_Kind; std::string m_Name; std::size_t m_Line = 0; std::string m_File = {}; };            // m_Line from 1; 0 for the model. m_File: the part is another parts file (shape use): a node that holds others
     struct wire { std::string m_From; node_kind m_FromKind; std::string m_To; node_kind m_ToKind; role m_Role; std::string m_Port; };
 
     struct graph
@@ -542,8 +622,13 @@ namespace xparts_edit
                     for( int i = 0; i < pC->m_Count; ++i ) Formula( D.Value( W, pC->m_First + i ), P, node_kind::PART, std::string(N) + "." + "xyz"[ i < 3 ? i : 2 ] );
                 if( auto* pC = doc::Column( *pR, "On" ) )
                 {
-                    const auto On = details::PartIn( D.Value( W, pC->m_First ) );
-                    if( !On.empty() && On != "-" && On != "floor" ) G.m_Wires.push_back( { std::string(On), node_kind::PART, P, node_kind::PART, role::STANDS_ON, "On" } );
+                    // every word of On, by the part of this file it names (a part inside a used file: that used file)
+                    const auto On = D.Value( W, pC->m_First ); std::set<std::string_view> Seen;
+                    for( auto& Wd : details::PartWords( On ) )
+                    {
+                        const auto H = On.substr( Wd.m_HeadBegin, Wd.m_HeadEnd - Wd.m_HeadBegin );
+                        if( !H.empty() && H != "-" && H != "floor" && Seen.insert( H ).second ) G.m_Wires.push_back( { std::string(H), node_kind::PART, P, node_kind::PART, role::STANDS_ON, "On" } );
+                    }
                 }
                 if( auto* pC = doc::Column( *pR, "Material" ) )
                 {
@@ -558,12 +643,13 @@ namespace xparts_edit
         if( auto* pR = D.Record( "Arg" ) ) if( auto* pC = doc::Column( *pR, "Value" ) )
             for( auto& W : pR->m_Rows )
             {
+                if( details::isFile( D, W ) ) { for( auto& N : G.m_Nodes ) if( N.m_Kind == node_kind::PART && N.m_Name == D.Value( W, 0 ) ) N.m_File = std::string( D.Value( W, pC->m_First ) ); continue; }
                 if( !details::isCuts( D, W ) ) { Formula( D.Value( W, pC->m_First ), std::string( D.Value( W, 0 ) ), node_kind::PART, "Arg." + std::string( D.Value( W, 1 ) ) ); continue; }
-                const std::string Cutter( D.Value( W, 0 ) ); const std::string_view V = D.Value( W, pC->m_First ); Cutters.insert( Cutter );
-                for( auto [b, e] : details::Words( V ) )
+                const std::string Cutter( D.Value( W, 0 ) ); const std::string_view V = D.Value( W, pC->m_First ); Cutters.insert( Cutter ); std::set<std::string> Seen;
+                for( auto& Wd : details::PartWords( V ) )
                 {
-                    const std::string To( V.substr( b, e - b ) );
-                    for( auto& P : Parts ) if( P == To ) { G.m_Wires.push_back( { Cutter, node_kind::PART, To, node_kind::PART, role::CUTS, "cuts" } ); break; }
+                    const std::string To( V.substr( Wd.m_HeadBegin, Wd.m_HeadEnd - Wd.m_HeadBegin ) );
+                    for( auto& P : Parts ) if( P == To && Seen.insert( To ).second ) { G.m_Wires.push_back( { Cutter, node_kind::PART, To, node_kind::PART, role::CUTS, "cuts" } ); break; }
                 }
             }
 

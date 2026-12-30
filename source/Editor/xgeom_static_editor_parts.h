@@ -104,18 +104,32 @@ namespace xgeom_static_editor
             m_Live = xparts::Evaluate(m_Source); ++m_LiveSerial; m_bLive = !m_Live.m_Solids.empty();
         }
 
-        // -> the place of the part in the file's Part record, or -1
+        // What is picked is a line of the file. A line of shape use stands for every part of the file it uses ("wide" for "wide/front").
+        // -> the first part the line stands for, or -1
         int PartIndex(const std::string& Name) const noexcept
         {
-            for (std::size_t i = 0; i < m_Source.m_Parts.size(); ++i) if (m_Source.m_Parts[i].m_Name == Name) return static_cast<int>(i);
+            for (std::size_t i = 0; i < m_Source.m_Parts.size(); ++i) if (xparts::LinePartOf(m_Source.m_Parts[i].m_Name) == Name) return static_cast<int>(i);
             return -1;
         }
-        void SetPicked(const std::string Name) noexcept      // (by value: it is called with m_Picked and m_Wanted themselves)
+        bool isPicked(const xparts::solid& S) const noexcept
         {
+            return !m_Picked.empty() && static_cast<std::size_t>(S.m_iPart) < m_Source.m_Parts.size() && xparts::LinePartOf(m_Source.m_Parts[S.m_iPart].m_Name) == m_Picked;
+        }
+        // -> the parts file the picked line uses, or nothing
+        std::string PickedFile() const noexcept
+        {
+            for (auto& U : m_Source.m_Used) if (U.m_iOuter < 0 && U.m_Part == m_Picked) return U.m_File;
+            return {};
+        }
+        void SetPicked(const std::string Asked) noexcept      // (by value: it is called with m_Picked and m_Wanted themselves)
+        {
+            const std::string Name = xparts::LinePartOf(Asked);        // a part inside a used file: the line that uses the file
             const int i = PartIndex(Name);
             m_Wanted       = i < 0 ? Name : std::string{};      // a part the file as it was read does not have yet (a copy, a rename just made): picked when the file is read again
             m_Picked       = i < 0 ? std::string{} : Name;
-            m_PickedParams = i < 0 ? std::set<std::string>{} : xparts::ParamsOf(m_Source, static_cast<std::size_t>(i));
+            m_PickedParams.clear();
+            if (i >= 0) for (std::size_t k = 0; k < m_Source.m_Parts.size(); ++k) if (xparts::LinePartOf(m_Source.m_Parts[k].m_Name) == Name)
+                for (auto& N : xparts::ParamsOf(m_Source, k)) m_PickedParams.insert(N);
         }
         // "leg: line 27 of stool.xparts", then the line itself (empty when nothing is picked)
         std::string PickedText() const noexcept
@@ -123,8 +137,16 @@ namespace xgeom_static_editor
             const int i = PartIndex(m_Picked);
             if (i < 0) return {};
             const auto File = std::filesystem::path(m_Path).filename().string();
-            if (static_cast<std::size_t>(i) >= m_PartLines.size() || m_PartLines[i].m_Line == 0) return std::format("{}: in {}", m_Picked, File);
-            return std::format("{}: line {} of {}\n{}", m_Picked, m_PartLines[i].m_Line, File, m_PartLines[i].m_Text);
+            // the line is found by the name it starts with: the parts of a used file stand in no line of this file
+            const xparts::part_line* pLine = nullptr;
+            for (auto& L : m_PartLines)
+            {
+                const auto a = L.m_Text.find('"'); const auto b = a == std::string::npos ? a : L.m_Text.find('"', a + 1);
+                if (b != std::string::npos && L.m_Text.compare(a + 1, b - a - 1, m_Picked) == 0) { pLine = &L; break; }
+            }
+            const std::string Made = PickedFile().empty() ? std::string{} : std::format(" (made from {}; change that file to change every model that uses it)", PickedFile());
+            if (!pLine || pLine->m_Line == 0) return std::format("{}: in {}{}", m_Picked, File, Made);
+            return std::format("{}: line {} of {}{}\n{}", m_Picked, pLine->m_Line, File, Made, pLine->m_Text);
         }
 
         static float ValueOf(const xgeom_static::descriptor& Desc, const xparts::param& P) noexcept
@@ -445,13 +467,12 @@ namespace xgeom_static_editor
         // The picked part, lit up over the picture (every copy of it)
         void DrawPicked(ImDrawList& DL, const xgeom_static::descriptor& Desc, const xmath::fmat4& W2C, const xmath::fvec3& Eye, const xmath::fmat4& L2W, const ImVec2& Min, const ImVec2& Size) noexcept
         {
-            const int iPart = PartIndex(m_Picked);
             if (!m_Why.empty()) return;
             const auto& Now   = Whole(Desc);
             const auto  Wrong = xparts::NamedParts(Now.m_Errors);       // the parts and copies a mistake names: red, so the eye finds them
             auto        Noted = xparts::NamedParts(Now.m_Warnings);     // the ones a warning or a remark names: amber, a lighter weight
             for (auto& N : xparts::NamedParts(Now.m_Remarks)) Noted.insert(N);
-            if (iPart < 0 && Wrong.empty() && Noted.empty()) return;
+            if (PartIndex(m_Picked) < 0 && Wrong.empty() && Noted.empty()) return;
             DL.PushClipRect(Min, ImVec2(Min.x + Size.x, Min.y + Size.y), true);
             // Without the draw list's smoothed edges: a see-through fill smoothed on each triangle shows a line where two of them meet
             const auto Flags = DL.Flags; DL.Flags &= ~ImDrawListFlags_AntiAliasedFill;
@@ -460,8 +481,8 @@ namespace xgeom_static_editor
             {
                 const bool bWrong = Wrong.count(S.m_Name) || (static_cast<std::size_t>(S.m_iPart) < m_Source.m_Parts.size() && Wrong.count(m_Source.m_Parts[S.m_iPart].m_Name));
                 const bool bNoted = !bWrong && (Noted.count(S.m_Name) || (static_cast<std::size_t>(S.m_iPart) < m_Source.m_Parts.size() && Noted.count(m_Source.m_Parts[S.m_iPart].m_Name)));
-                if (!bWrong && !bNoted && S.m_iPart != iPart) continue;
-                const ImU32 Color = bWrong ? IM_COL32(255, 45, 30, 150) : S.m_iPart == iPart ? (pList == &Now.m_Cutters ? IM_COL32(90, 190, 255, 70) : IM_COL32(255, 205, 60, 90)) : IM_COL32(255, 150, 40, 110);
+                if (!bWrong && !bNoted && !isPicked(S)) continue;
+                const ImU32 Color = bWrong ? IM_COL32(255, 45, 30, 150) : isPicked(S) ? (pList == &Now.m_Cutters ? IM_COL32(90, 190, 255, 70) : IM_COL32(255, 205, 60, 90)) : IM_COL32(255, 150, 40, 110);
                 for (auto& T : S.m_Triangles)
                     if (parts_raster::tri Out{}; OnPicture(S, T, W2C, Eye, L2W, Size, Out))
                         DL.AddTriangleFilled(ImVec2(Min.x + Out.m_X[0], Min.y + Out.m_Y[0]), ImVec2(Min.x + Out.m_X[1], Min.y + Out.m_Y[1]), ImVec2(Min.x + Out.m_X[2], Min.y + Out.m_Y[2]), Color);

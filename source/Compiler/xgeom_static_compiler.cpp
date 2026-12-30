@@ -144,6 +144,12 @@ namespace xgeom_static_compiler
                     LogMessage(xresource_pipeline::msg_type::ERROR, std::format("Could not read the parts file {}: {}", xstrtool::To(std::wstring(Path)), Why));
                     return xerr::create_f<state, "Failed to read the parts file">();
                 }
+                // The parts files this one uses (shape use): the model is made again when one of them changes
+                for ( auto& F : Source.m_Files )
+                {
+                    const auto Used = ( std::filesystem::path(m_Descriptor.m_ImportAsset).parent_path() / std::filesystem::path(F) ).lexically_normal().generic_wstring();
+                    if ( std::find(m_Dependencies.m_Assets.begin(), m_Dependencies.m_Assets.end(), Used) == m_Dependencies.m_Assets.end() ) m_Dependencies.m_Assets.push_back(Used);
+                }
                 std::map<std::string, float> Sliders;       // the descriptor's values laid over the file's (the editor's sliders)
                 for ( auto& P : m_Descriptor.m_PartsParams )
                 {

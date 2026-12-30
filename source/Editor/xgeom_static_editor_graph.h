@@ -32,7 +32,7 @@ namespace xgeom_static_editor::graph_tab
     namespace gr = xgraph::routes;
     namespace pe = xparts_edit;
 
-    struct step { pe::node_kind m_Kind; std::string m_Name; std::vector<std::string> m_In, m_Out; std::size_t m_Line = 0; };
+    struct step { pe::node_kind m_Kind; std::string m_Name; std::vector<std::string> m_In, m_Out; std::size_t m_Line = 0; std::string m_File = {}; };     // m_File: the part is another parts file
 
     struct field { std::string m_Column; int m_Index = 0; char m_Text[192] = {}; std::string m_Drivers; };
 
@@ -81,7 +81,8 @@ namespace xgeom_static_editor::graph_tab
         auto Add = [&](pe::node_kind K, const std::string& N, std::vector<std::string> In, std::vector<std::string> Out)
         {
             At[{ int(K), N }] = static_cast<int>(Steps.size());
-            Steps.push_back({ K, N, std::move(In), std::move(Out), LineOf(K, N) });
+            std::string File; for (auto& Nd : G.m_Nodes) if (Nd.m_Kind == K && Nd.m_Name == N) File = Nd.m_File;
+            Steps.push_back({ K, N, std::move(In), std::move(Out), LineOf(K, N), std::move(File) });
         };
 
         if (bAll)
@@ -156,7 +157,7 @@ namespace xgeom_static_editor::graph_tab
             gl::input In(1);
             for (const auto& St : S.m_Steps)
             {
-                float W = ImGui::CalcTextSize(St.m_Name.c_str()).x + 16;
+                float W = ImGui::CalcTextSize(St.m_File.empty() ? St.m_Name.c_str() : (St.m_Name + "  " + St.m_File).c_str()).x + 16;
                 for (auto& R : St.m_In) W = std::max(W, ImGui::CalcTextSize(R.c_str()).x + gl::geo::MID_GAP);
                 In[0].m_Steps.push_back({ static_cast<std::uint64_t>(In[0].m_Steps.size() + 1), gl::StepW(W), static_cast<int>(std::max<std::size_t>(std::max(St.m_In.size(), St.m_Out.size()), 1)) });
             }
@@ -210,6 +211,12 @@ namespace xgeom_static_editor::graph_tab
             pDL->AddRectFilled(a, ImVec2(b.x, a.y + V.Len(gl::geo::HEADER_H)), HeadOf(St.m_Kind), V.Len(4.0f), ImDrawFlags_RoundCornersTop);
             if (static_cast<int>(i) == Selected) pDL->AddRect(a, b, kSel, V.Len(4.0f), 0, 2.0f);
             pDL->AddText(pFont, Font, ImVec2(a.x + V.Len(8), a.y + V.Len(5)), kText, St.m_Name.c_str());
+            // a node that holds others (R242): the file it is made from stands on it, dimmer, and a second frame says there is more inside
+            if (!St.m_File.empty())
+            {
+                pDL->AddText(pFont, Font, ImVec2(a.x + V.Len(8) + ImGui::CalcTextSize((St.m_Name + "  ").c_str()).x * (Font / ImGui::GetFontSize()), a.y + V.Len(5)), IM_COL32(200, 210, 225, 150), St.m_File.c_str());
+                pDL->AddRect(ImVec2(a.x - V.Len(3.0f), a.y - V.Len(3.0f)), ImVec2(b.x + V.Len(3.0f), b.y + V.Len(3.0f)), IM_COL32(150, 180, 220, 120), V.Len(5.0f));
+            }
             for (std::size_t r = 0; r < St.m_In.size(); ++r)
             {
                 const float y = a.y + V.Len(gl::RowY(static_cast<int>(r)));
