@@ -33,7 +33,7 @@ xeditorcli ListLibraries
 ```
 
 answers the project's library and its folder, for example `ADEB2E3BF97B6E03  D:\Games\MyProject.lionprj  [project root]`.
-The first word is the library's id. Paths below may be full, or start at the project's folder.
+Answers end without a line break. The first word is the library's id. Paths below may be full, or start at the project's folder.
 
 A new model needs an id of its own: 16 hex digits, the last one odd (1, 3, 5, 7, 9, B, D or F), for example
 `5A3C91E07B24D6F1`. Take digits at random. A model's full name is its id followed by the kind's id; the kind of a model is
@@ -82,8 +82,10 @@ xeditorcli stool\CompileStatus
 xeditorcli stool\Statistics
 ```
 
-`CompileStatus` says `state: compiling`, then `success` or `failed` with the end of the log. Ask again until it is no
-longer compiling. `Statistics` then gives the compiled model's size and counts.
+`CompileStatus` says `state: queued` or `compiling`, then `success` or `failed` with the end of the log. Ask again until
+it says `success` or `failed`; a small model takes less than a second. `Statistics` then lists the compiled model in
+about a hundred lines; its first lines are the size. Its face count is higher than the checker's triangles, because it
+adds the simpler copies made for the distance.
 
 ## 4. Look at it
 
@@ -104,8 +106,9 @@ xeditorcli stool\SetCamera -Yaw 30 -Pitch -15
 xeditorcli CaptureWindow -File "D:\Games\stool.png"
 ```
 
-The picture is the whole editor window; the file is there a moment after the answer. A negative pitch looks down on the
-model. `GetCamera` says where the camera is.
+The picture is the whole editor window, with the model in its Preview panel; the file is there a second or two after the
+answer. A negative pitch looks down on the model. Yaw 0 looks at the front (the side of +z); yaw 30 shows the front and
+the right side. `GetCamera` says where the camera is.
 
 ## 5. Change it
 
@@ -116,6 +119,13 @@ Three ways, each one step of the editor's Undo:
 | Move a slider (an input of the file) | `stool\SetPartsParameter -Name height -Value 0.5` |
 | Change one line: a size, a formula, a name, copy or delete a part | `stool\PartsEdit ...`, see "Changing a model by named edits" in [parts_format.md](parts_format.md) |
 | Replace the whole text | write the new text to a file, then `stool\PartsText -File "Assets/Parts/stool.new.xparts"` |
+
+A slider's value is kept by the model, not in the file: after `SetPartsParameter -Name width -Value 1.8` the file still
+says 1.5. It also stays when the whole text is replaced, so `PartsTextInfo` (the text by itself) and `PartsDescribe` (the
+model as the sliders stand) can give different sizes. `SetPartsParameter -Name width -Value file` puts a slider back to
+the file's value. `ListProperties -Filter PartsParameters` lists the sliders that stand away from the file.
+
+In `PartsEdit` and `PartsWhy`, `-Index` counts from 0: of a Size, 0 is X, 1 is Y, 2 is Z.
 
 To see why something is as it is: `stool\PartsGraph`, `stool\PartsGraph -Part seat`, `stool\PartsWhy -Part seat -Column Size -Index 1`.
 
@@ -128,7 +138,9 @@ xeditorcli stool\Save
 ```
 
 `Undo` takes back the last step, whoever made it: you, or the person with the mouse. After an undone `PartsText` the old
-text is back in the file. `Save` keeps the model; until then the editor shows it as unsaved.
+text is back in the file. `Save` writes the model and its settings to the project; a new model is on disk after its first `Save`. The global
+`Unsaved` may still name the `Resource database`: that is the project's list of assets, which the person's own Save All
+(`SaveAssets`) writes. It writes every changed asset of the project, so leave it to the person, or ask them.
 
 ## What the person sees and can do meanwhile
 

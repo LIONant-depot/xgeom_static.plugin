@@ -433,8 +433,7 @@ or with a size that is not more than 0, is refused in words that say so.
 **Write new files as version 4**: with the `Step` column in `Param`, the `Size` column in `Material` (1 when in doubt) and,
 when there is a `Finish` record, its `Glow` and `Opacity` columns. The long example above is an older, version 2 file.
 
-Version 4 added the `Glow` and `Opacity` columns to `Finish` (2026-12-29, in the work copy; not in the engine's build
-yet). Versions 1 to 3 have no such columns: nothing glows and everything is solid. A version 4 file whose Finish lacks the
+Version 4 added the `Glow` and `Opacity` columns to `Finish`. Versions 1 to 3 have no such columns: nothing glows and everything is solid. A version 4 file whose Finish lacks the
 two columns, or has a number outside its range, is refused in words that say so. A file without a Finish record needs no
 change.
 
@@ -462,6 +461,9 @@ comparison of two versions shows only what was meant. Each edit is one step of U
 | Rename a slider or a formula | `PartsEdit -Do rename -Kind input -Name leg -To post_side` |
 | Copy a part | `PartsEdit -Do copy -Name shelf -To shelf2` |
 | Delete a part | `PartsEdit -Do delete -Name backbd` |
+
+`-Index` counts from 0: of a `Size`, `Pos` or `Rot`, 0 is X, 1 is Y, 2 is Z. A new input or a new Repeat line has no
+named edit yet: replace the whole text for that (`PartsText`, see [model_by_command.md](model_by_command.md)).
 
 A rename changes the name and every place that refers to it, and nothing that only looks like it: a part and a slider may
 both be called `leg`, which is why `-Kind` is asked for. A part cannot be deleted while another stands on it.
