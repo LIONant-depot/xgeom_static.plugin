@@ -12,9 +12,9 @@ exactly `count` lines, one per item. Column types: `s` a text in double quotes, 
 texts. Columns are separated by spaces; lining them up is for your eyes only. Lines that begin with `//` are comments.
 
 The records come in the order of the table below, from top to bottom (`Parts`, `Param`, `Value`, `Material`, `Finish`,
-`Profile`, `Path`, `Part`, `Arg`, `Repeat`, `Hinge`, `Group`); a record in another place is not found, and the checker
+`Profile`, `Path`, `Part`, `Arg`, `Repeat`, `Hinge`, `Light`, `Group`); a record in another place is not found, and the checker
 then complains about what should have been in it. `Parts`, `Param`, `Material` and `Part` are always there. `Value`, `Finish`, `Profile`, `Path`, `Arg`,
-`Repeat`, `Hinge` and `Group` are left out completely when the model has none. `Hinge` comes after `Repeat`, and `Group` comes last.
+`Repeat`, `Hinge`, `Light` and `Group` are left out completely when the model has none. `Hinge` comes after `Repeat`, `Light` after `Hinge`, and `Group` comes last.
 
 | Record | Columns | What it is |
 |---|---|---|
@@ -29,6 +29,7 @@ then complains about what should have been in it. `Parts`, `Param`, `Material` a
 | `Arg` | `Part:s Name:s Value:s` | An extra value for one part; which ones exist depends on the shape |
 | `Repeat` | `Part:s Count:s Step:sss Turn:s` | Copies of one part |
 | `Hinge` | `Name:s Parts:s At:sss Axis:s Angle:s Min:s Max:s` | Parts that turn together round a line, like a door on its hinges |
+| `Light` | `Name:s On:s At:sss Color:sss Intensity:s Radius:s` | A lamp the model carries, like a lantern's flame |
 | `Group` | `Name:s Parts:s Pos:sss Count:s Step:sss Turn:s` | Several parts that are placed and repeated together as one thing |
 
 ## Formulas
@@ -336,6 +337,37 @@ moves and repeats the whole thing.
   part, and the hinge part the frame. Try the file with the slider at both ends and in between.
 - **The promised size** in `Parts` is measured with the door as the slider stands. Write `"0"` for a side that an opening
   door changes.
+
+## Lights: a model that shines
+
+A lantern should light the street. One line in `Light` says where the model's lamp is and how it shines:
+
+```
+[ Light : 1 ]
+{ Name:s   On:s      At:sss                 Color:sss            Intensity:s        Radius:s }
+  "flame"  "flame"   "0" "gy + 0.23" "0"    "1" "0.75" "0.4"     "4 * lit + 0.01"   "6"
+```
+
+- **Name**: the lamp's own name.
+- **On**: the part it sits on, or `"-"` for none. It only matters for a hinge: a lamp on a part that hangs on a hinge
+  turns with that part.
+- **At**: where the lamp is, in metres, as for a hinge. Formulas work, so the lamp follows the sliders.
+- **Color**: red, green, blue, each 0 to 1. A flame is about `1 0.75 0.4`.
+- **Intensity**: above 0, up to 100. A lantern is about 4. A formula with a slider can turn it down (0 itself is refused;
+  write a small number).
+- **Radius**: in metres, above 0, up to 50. No light reaches farther than this. A lantern is about 5.
+
+A model carries 8 lamps at most: each one costs in every level the model stands in.
+
+What a lamp is and is not:
+
+- The lamp itself is not seen. Give the flame a part of its own with a glowing finish (see Glow below), and put the lamp
+  in it. Light does not pass through glass yet, so the glowing part is what one sees behind a pane.
+- It lights surfaces round it and glows in fog. It casts no shadows (that is the dear part of a light, and a flame does
+  without), and it adds nothing to the light that bounces between walls.
+- The model's own view and `Picture` show the lamps. In a level the model's entity gets them by `LightsFromParts`
+  (see "Making a model by command"); there the lamp's place grows and shrinks with the entity's scale, its radius does not.
+- Lamps of a file used as a part of another file are not carried over yet.
 
 ## Collision: what a player bumps into
 

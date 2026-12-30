@@ -139,6 +139,21 @@ lists the file's materials and what each wears now, and then every material of t
 name from that list as it is written. A name the project has twice cannot be named. When the list is empty, the project has
 no material of its own yet and plain colours are all there is: say so to the person, who can make one in the editor.
 
+### A model that shines: its lamps in a level
+
+A parts file can name lamps (its `Light` record, see the format page). The model's own view and `Picture` show them. In a
+level, the entity that wears the model gets them by one command of the level:
+
+```
+xeditorcli MyLevel\LightsFromParts -Scene <scene> -Id <entity>
+```
+
+It answers `Put on 1 lamp: flame`. The lamps are part of that entity: they move, are deleted, undone, saved and placed
+again as a prefab together with it, and no lamp stands alone in the level. `-Check 1` only says what it would do.
+When the model's file changes later, the level keeps the lamps it has until the command runs again: it then answers
+that they differ, and `-Replace 1` takes the file's. A person sees the same in the inspector: `Update lamps` beside
+"Lamps: older than the model". `CollisionFromParts` works the same way for what a player bumps into.
+
 ## 5. Change it
 
 Three ways, each one step of the editor's Undo:
