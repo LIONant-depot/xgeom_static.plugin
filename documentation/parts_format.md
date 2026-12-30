@@ -100,9 +100,13 @@ flare). An open shape gets its inside by itself, so that one can look into it; i
 triangles twice.
 
 **A hole and a sweep in a `cyl`.** The hole is as round as the cyl and has straight walls, also when `top` makes the outside
-lean; it must be narrower than the top. A sweep starts on the part's +X side and goes toward +Z (seen from above: clockwise
+lean; it must be narrower than the top. A cyl with 4 sides and a hole is a square frame (a 4-sided cyl's `Size` is across its
+corners, which lie on the X and Z axes: for a square of side s lying straight write a width of 1.414 x s and `Rot` Y 45).
+**With a sweep, `sides` counts the pieces of the swept part, not of the whole turn**: a stone of 9 degrees needs `sides` 3,
+not 48, or the model is ten times as heavy as it needs to be. `sides` is 3 to 128. A `cyl` narrows upward
+only (`top`); for one that widens upward turn it over with `Rot` X 180. A sweep starts on the part's +X side and goes toward +Z (seen from above: clockwise
 when +Z is drawn downward); `Rot` Y or a Repeat's `Turn` put it anywhere. Both ends of a part of a turn are flat and
-closed, so such a part can be cut. A cyl with a hole or a sweep cannot itself cut. Example, a well of 7 stones on a ring:
+closed, so a cyl with a hole or a sweep can be cut like any other part. A cyl with a hole or a sweep cannot itself cut. Example, a well of 7 stones on a ring:
 
 ```
   "ring"    "cyl"   "1" "0.1" "1"     "0" "0.05" "0"   "0" "0" "0"            "-"  "floor"  "stone"
@@ -240,7 +244,8 @@ click on any part of the used model picks that line. When the used file is saved
 A line in `Repeat` replaces a part by `Count` copies. Copy number i (0, 1, 2, ...) is moved by i times `Step`, and then
 turned i times `Turn` degrees round the Y axis that goes through the model's origin (X = 0, Z = 0); a turned copy also faces
 the new way. So `Step` alone makes a row, and `Turn` alone, with the part placed away from the centre, makes a ring. A positive `Turn`
-carries a part that stands at +Z toward +X. The ring is always round the upright Y axis: for copies round another axis (the
+carries a part that stands at +Z toward +X (a cyl's `sweep` goes the other way round: from +X toward +Z). `i` can be used in Pos
+and Rot only: for copies that differ in size or in an Arg, use a Group of the one part and its `k`, which is allowed there. The ring is always round the upright Y axis: for copies round another axis (the
 spokes of a standing wheel) leave `Turn` at 0 and write `i` into Pos and Rot with `sin` and `cos`. `Count` must
 come out a whole number: use `floor(...)` or `round(...)`. A part has at most one Repeat line; Mirror is applied after it.
 Copies are named `name.0`, `name.1`, ... in one list: the repeated ones first, then their mirrored ones.

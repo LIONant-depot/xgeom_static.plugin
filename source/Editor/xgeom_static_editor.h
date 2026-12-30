@@ -436,13 +436,14 @@ namespace xgeom_static_editor
             preview::runtime            m_Runtime;
             bool                        m_bReady = false, m_bBusy = false, m_bDone = false, m_bWant = false;      // m_bWant: asked for, drawn at the next frame's task (a command runs outside a frame, where nothing may be drawn)
             xgpu::window*               m_pWindow = nullptr;
-            int                         m_WantW = 0, m_WantH = 0;
+            int                         m_WantW = 0, m_WantH = 0, m_Settle = 0, m_Waited = 0;
+            bool                        m_bFit = false, m_bTarget = false;
             std::vector<std::uint32_t>  m_Pixels;
             int                         m_Width = 0, m_Height = 0, m_Frames = 0;
             std::wstring                m_Path;
         };
         std::unique_ptr<model_shot>     m_pShot;
-        std::string                     m_PictureLast;
+        std::string                     m_PictureLast, m_PictureAt;
         xgpu::device*                   m_pDevice   = nullptr;
         int                             m_FrameTask = 0, m_KeptFrame = -1;
         void KeepPicture() noexcept
@@ -451,10 +452,50 @@ namespace xgeom_static_editor
             auto& Sh = *m_pShot;
             if (Sh.m_bWant)
             {
+                // the picture is of the model as it stands: a change that is still being compiled (a slider just moved, a text just
+                // given) is waited for, and then a few frames more for the new model to be loaded
+                bool bMaking = m_Edit.m_bCompile || m_Undo.Query("CompileStatus").find("state: compiling") != std::string::npos;
+                if (m_Document.m_pDescriptor && m_Parts.m_bLive && m_Parts.m_Live.m_Errors.empty() && m_Parts.m_bSigKnown)        // the sliders or the text stand elsewhere than the compiled model
+                    bMaking = bMaking || m_Parts.Sig(static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor)) != m_Parts.m_CompiledSig;
+                Sh.m_Settle = bMaking ? 0 : Sh.m_Settle + 1;
+                if (Sh.m_Settle < 6 && ++Sh.m_Waited < 20000) { if (bMaking) m_PictureLast = "waiting for the model to be made again; then the picture is drawn"; return; }
                 Sh.m_bWant = false;
                 auto* pGeom = m_bHasGeom ? xresource::g_Mgr.getResource(m_GeomRef) : nullptr;
                 if (!pGeom || !Sh.m_pWindow) { Sh.m_bBusy = false; m_PictureLast = "the compiled model was gone before the picture could be drawn"; return; }
                 Sh.m_Runtime.RebuildMaterials(*pGeom);
+                {
+                    auto& S = Sh.m_Runtime.m_Settings;
+                    if (!Sh.m_bTarget) S.m_CameraTarget = pGeom->m_BBox.getCenter();
+                    if (Sh.m_bFit)
+                    {
+                        // as near as shows every corner of the model's box: from a start far away, each step moves to where the corner that
+                        // reaches farthest out lies on the picture's edge (a near corner looks larger, so one step from afar cuts it off)
+                        const xmath::fvec3 Half = (pGeom->m_BBox.m_Max - pGeom->m_BBox.m_Min) * 0.5f, C = pGeom->m_BBox.getCenter();
+                        float D = std::max(100.0f * Half.Length(), 0.01f);
+                        for (int Step = 0; Step < 12; ++Step)
+                        {
+                            S.m_View.LookAt(D, S.m_Angles, S.m_CameraTarget);
+                            const auto& W2C = S.m_View.getW2C();
+                            float MaxNdc = 0;
+                            for (float sx : { -1.0f, 1.0f }) for (float sy : { -1.0f, 1.0f }) for (float sz : { -1.0f, 1.0f })
+                            {
+                                const auto Clip = W2C * xmath::fvec4{ C.m_X + sx * Half.m_X, C.m_Y + sy * Half.m_Y, C.m_Z + sz * Half.m_Z, 1.0f };
+                                if (Clip.m_W > 1e-6f) MaxNdc = std::max({ MaxNdc, std::fabs(Clip.m_X / Clip.m_W), std::fabs(Clip.m_Y / Clip.m_W) }); else MaxNdc = std::max(MaxNdc, 4.0f);
+                            }
+                            D *= std::max(MaxNdc, 1e-6f);
+                        }
+                        S.m_Distance = 1.06f * D;
+                    }
+                    // the light stands beside and above the camera, so the side that is looked at is the lit one
+                    S.m_View.LookAt(S.m_Distance, S.m_Angles, S.m_CameraTarget);
+                    xmath::fvec3 L = S.m_View.getPosition() - S.m_CameraTarget;
+                    const float Len = std::max(L.Length(), 1e-4f), Ca = 0.819f, Sa = 0.574f;       // 35 degrees round the upright axis
+                    L = xmath::fvec3(L.m_X * Ca + L.m_Z * Sa, L.m_Y + 0.55f * Len, -L.m_X * Sa + L.m_Z * Ca);
+                    S.m_LightFollowsCamera = false;
+                    S.m_LightPosition  = S.m_CameraTarget + L;
+                    S.m_LightDirection = -L; S.m_LightDirection.NormalizeSafe();
+                    m_PictureAt = std::format("distance {:.3f}, looking at {:.3f},{:.3f},{:.3f}", S.m_Distance, S.m_CameraTarget.m_X, S.m_CameraTarget.m_Y, S.m_CameraTarget.m_Z);
+                }
                 Sh.m_Runtime.Render(*Sh.m_pWindow, *pGeom, static_cast<float>(Sh.m_WantW), static_cast<float>(Sh.m_WantH));
                 if (!Sh.m_Runtime.m_RenderView.m_Output.m_Private) { Sh.m_bBusy = false; Sh.m_Runtime.ReleaseMaterials(); m_PictureLast = "the renderer gave no picture"; return; }
                 Sh.m_Frames = 0; Sh.m_bDone = false;
@@ -477,7 +518,7 @@ namespace xgeom_static_editor
             std::error_code Ec;
             std::filesystem::rename(Temp, Final, Ec);
             if (Ec) { std::filesystem::remove(Final, Ec); std::filesystem::rename(Temp, Final, Ec); }
-            m_PictureLast = std::format("written: {} ({} x {})", parts_text::Narrow(Sh.m_Path), Sh.m_Width, Sh.m_Height);
+            m_PictureLast = std::format("written: {} ({} x {}), {}", parts_text::Narrow(Sh.m_Path), Sh.m_Width, Sh.m_Height, m_PictureAt);
         }
         words_text_cmd  m_Picture{ m_Undo, "Picture", "Saves a picture of the compiled model alone (png, bmp, tga or jpg by the extension): no panel, no camera ring, whichever editor is in front. Without -Distance the whole model is in the picture. The file appears a few frames later; PictureInfo says when it is written. Usage: Picture -File \"D:/look/stool.png\" [-Size 1024x768] [-Yaw 30] [-Pitch 20] [-Distance 2.5] [-Target x,y,z]",
             { { "File", "Where to write the picture" }, { "Size", "Width x height in picture elements, 64 to 2048 each (1024x768 when left out)" }, { "Yaw", "Degrees round the model (30 when left out); 180 more is the other side" },
@@ -521,15 +562,16 @@ namespace xgeom_static_editor
             S.m_View.setViewport({ 0, 0, W, H });
             S.m_Angles.m_Yaw.m_Value   = Yaw * ToRadians;
             S.m_Angles.m_Pitch.m_Value = -Pitch * ToRadians;        // (the view's own pitch is negative above the horizon, as the thumbnail's -12)
-            S.m_CameraTarget = Args[5].first ? xmath::fvec3(Tx, Ty, Tz) : pGeom->m_BBox.getCenter();
-            S.m_Distance     = Distance > 0 ? Distance : 1.08f * xeditor::ComputeTightFitDistance(S.m_View, S.m_Angles, S.m_CameraTarget, pGeom->m_BBox.m_Min, pGeom->m_BBox.m_Max);
+            S.m_CameraTarget = xmath::fvec3(Tx, Ty, Tz);
+            S.m_Distance     = Distance;
+            Sh.m_bTarget = Args[5].first; Sh.m_bFit = !(Distance > 0); Sh.m_Settle = 0; Sh.m_Waited = 0;
             std::error_code Ec;
             if (Path.has_parent_path()) std::filesystem::create_directories(Path.parent_path(), Ec);
             std::filesystem::remove(Path, Ec);
             Sh.m_Path = Path.wstring(); Sh.m_pWindow = pWindow; Sh.m_WantW = W; Sh.m_WantH = H; Sh.m_bWant = true;
             Sh.m_bBusy = true;
             m_PictureLast = "being written: " + parts_text::Narrow(Sh.m_Path);
-            return std::format("Picture: queued, {} x {}, yaw {:g}, pitch {:g}, distance {:.3f}, looking at {:.3f},{:.3f},{:.3f}; the file appears a few frames later (PictureInfo)", W, H, Yaw, Pitch, S.m_Distance, S.m_CameraTarget.m_X, S.m_CameraTarget.m_Y, S.m_CameraTarget.m_Z);
+            return std::format("Picture: queued, {} x {}, yaw {:g}, pitch {:g}{}; the file appears a few frames later, or when a change that is being compiled is done (PictureInfo says when, and where the camera stood)", W, H, Yaw, Pitch, Sh.m_bFit ? std::string(", as far as shows the whole model") : std::format(", distance {:g}", Distance));
         } };
         xeditor::lambda_query_cmd m_PictureInfo{ m_Undo, "PictureInfo", "What became of the last Picture: being written, written (with its file and size), or why not. Usage: PictureInfo", [this]() -> std::string
         { return "PictureInfo: " + (m_PictureLast.empty() ? std::string("no picture was asked for yet") : m_PictureLast); } };

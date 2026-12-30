@@ -111,9 +111,11 @@ xeditorcli stool\PictureInfo
 `Picture` draws the compiled model alone into a file of its own: no panel, no camera ring, and it does not matter which
 editor is in front. Without `-Size` it is 1024 x 768 (64 to 2048 each way). `-Yaw` goes round the model (30 when left out;
 180 more is the other side), `-Pitch` is how many degrees the camera stands above the horizon (20 when left out). Without
-`-Distance` the whole model is in the picture; with `-Distance` and `-Target x,y,z` you look at one place from near. The
-answer says where the camera stands. The file is there a few frames later: `PictureInfo` says `written` with the file and
-its size, or why not. One picture at a time for each model. What is in the picture and not of the model: the grid of the
+`-Distance` the whole model is in the picture; with `-Distance` and `-Target x,y,z` you look at one place from near. A pitch
+below 0 looks from underneath. The picture is of the model as its text and sliders stand: asked for right after `PartsText`,
+`PartsEdit` or `SetPartsParameter`, it waits until the model is made again. `PictureInfo` says `written` with the file, its
+size and where the camera stood, or `waiting`, or why not. The light stands beside and above the camera, so the side you look
+at is the lit one in every picture; a material's `Glow` shows as a bright surface and lights nothing round it. One picture at a time for each model. What is in the picture and not of the model: the grid of the
 floor and its red and blue lines (the x and z axes).
 
 Look at the model from at least two sides, and from near where the detail is; a fault that hides behind the model in one
@@ -127,6 +129,7 @@ at the panel's size, with the camera's globe in the middle. `-Panel Graph` gives
 
 A material of the file is a plain colour (its `Finish` line) unless its `Path` names one of the project's own materials;
 then the model wears that material with its textures, and `Size` says how many metres one repeat of the texture covers.
+The `Finish` colour of such a material is not used: a project material cannot be tinted from the file.
 
 ```
 xeditorcli stool\PartsMaterials
