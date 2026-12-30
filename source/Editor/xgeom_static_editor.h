@@ -326,6 +326,7 @@ namespace xgeom_static_editor
             if (!m_Document.m_pDescriptor) return "PartsMistakes: nothing loaded";
             auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
             if (!parts_panel::IsParts(Desc.m_ImportAsset)) return "PartsMistakes: this model is not made from a parts file";
+            m_Parts.Sync(std::format(L"{}/{}", xresource_editor::g_LibMgr.m_ProjectPath, Desc.m_ImportAsset));     // asked before the panel was ever drawn: read the file here (it is read once)
             return m_Parts.Mistakes(Desc);
         } };
         xeditor::lambda_query_cmd m_PartsCollision{ m_Undo, "PartsCollision", "The collision shapes the model of a parts file would get as the sliders stand, and the parts that get none. Usage: PartsCollision", [this]() -> std::string
@@ -333,6 +334,7 @@ namespace xgeom_static_editor
             if (!m_Document.m_pDescriptor) return "PartsCollision: nothing loaded";
             auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
             if (!parts_panel::IsParts(Desc.m_ImportAsset)) return "PartsCollision: this model is not made from a parts file";
+            m_Parts.Sync(std::format(L"{}/{}", xresource_editor::g_LibMgr.m_ProjectPath, Desc.m_ImportAsset));
             return m_Parts.CollisionAnswer(Desc);
         } };
         // A model from words: the commands of the box (xgeom_static_editor_words.h). The writer runs outside the editor and is polled
