@@ -487,6 +487,8 @@ namespace xgeom_static_editor::preview
             }
             if (const xgpu::texture* pEnv = m_EnvRef.empty() ? nullptr : xresource::g_Mgr.getResource(m_EnvRef); pEnv && pEnv->isCubemap())
                 Scene.m_Sky = { .m_Intensity = 1, .m_bVisible = true, .m_pCubemap = pEnv };
+            else
+                Scene.m_Sky = { .m_Intensity = 1 };     // (no cubemap chosen: the default gradient sky, not drawn - without a sky a metal has nothing to mirror and looks black)
 
             // (measurement, XLION_PROBE_GRID=<spacing>, 0: one probe over the whole geometry: grading rendered probes without a level. A preview has none otherwise; the nearest 32 are resident)
             if (static const char* s_pGrid = xlionrender::Env("XLION_PROBE_GRID"); s_pGrid)
