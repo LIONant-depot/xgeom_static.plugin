@@ -42,13 +42,19 @@ namespace xgeom_static_editor
         {
             return "Changes the model's parts file by one named edit (undoable; only the lines concerned are rewritten). "
                    "Usage: PartsEdit -Do set -Record Part -Row shelf -Column Size -Index 2 -Text \"depth - 0.2\" | "
-                   "-Do rename -Kind part|input -Name leg -To post | -Do copy -Name shelf -To shelf2 | -Do delete -Name backbd. "
+                   "-Do rename -Kind part|input -Name leg -To post | -Do copy -Name shelf -To shelf2 | -Do delete -Name backbd | "
+                   "-Do input -Name slats -Value 3 -Min 2 -Max 4 [-Step 1] [-Help \"how many boards\"] (a new slider, which nothing uses until a formula names it). "
                    "With -Rev <revision of PartsRevision> the edit is refused when the file has changed since. PartsEditInfo says what it did";
         }
 
         void RegisterArguments() noexcept override
         {
-            m_hDo     = m_Parser.addOption("Do",     "set, rename, copy or delete", true, 1);
+            m_hDo     = m_Parser.addOption("Do",     "set, rename, copy, delete or input", true, 1);
+            m_hValue  = m_Parser.addOption("Value",  "input: the new slider's value", false, 1);
+            m_hMin    = m_Parser.addOption("Min",    "input: its lowest value", false, 1);
+            m_hMax    = m_Parser.addOption("Max",    "input: its highest value", false, 1);
+            m_hStep   = m_Parser.addOption("Step",   "input: its step, 0 or left out for any value", false, 1);
+            m_hHelp   = m_Parser.addOption("Help",   "input: what the slider is for, in a few words", false, 1);
             m_hRecord = m_Parser.addOption("Record", "set: the record, as Part, Param, Value or Arg", false, 1);
             m_hRow    = m_Parser.addOption("Row",    "set: the row's name (its first value)", false, 1);
             m_hColumn = m_Parser.addOption("Column", "set: the column, as Size, Pos, Value or Formula", false, 1);
@@ -107,7 +113,12 @@ namespace xgeom_static_editor
                 if (Name.empty()) return "PartsEdit: delete needs -Name";
                 R = xparts_edit::DeletePart(D, Name, Rev);
             }
-            else return std::format("PartsEdit: -Do '{}' is not set, rename, copy or delete", Do);
+            else if (Do == "input")
+            {
+                if (Name.empty() || Arg(m_hValue).empty() || Arg(m_hMin).empty() || Arg(m_hMax).empty()) return "PartsEdit: input needs -Name, -Value, -Min and -Max";
+                R = xparts_edit::NewInput(D, Name, Arg(m_hValue), Arg(m_hMin), Arg(m_hMax), Arg(m_hStep), Arg(m_hHelp), Rev);
+            }
+            else return std::format("PartsEdit: -Do '{}' is not set, rename, copy, delete or input", Do);
 
             if (!R) return "PartsEdit: " + R.m_Words;
             const std::string After = D.Text();
@@ -129,7 +140,7 @@ namespace xgeom_static_editor
             m_Box.m_Checker = xparts_writer::Check(W);
         }
 
-        xcmdline::parser::handle m_hDo, m_hRecord, m_hRow, m_hColumn, m_hIndex, m_hText, m_hKind, m_hName, m_hTo, m_hRev;
+        xcmdline::parser::handle m_hDo, m_hRecord, m_hRow, m_hColumn, m_hIndex, m_hText, m_hKind, m_hName, m_hTo, m_hRev, m_hValue, m_hMin, m_hMax, m_hStep, m_hHelp;
     };
 
     // The words of the views that only read: the same file as nodes and wires, and why a value is what it is.

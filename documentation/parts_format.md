@@ -461,9 +461,11 @@ comparison of two versions shows only what was meant. Each edit is one step of U
 | Rename a slider or a formula | `PartsEdit -Do rename -Kind input -Name leg -To post_side` |
 | Copy a part | `PartsEdit -Do copy -Name shelf -To shelf2` |
 | Delete a part | `PartsEdit -Do delete -Name backbd` |
+| Add a slider | `PartsEdit -Do input -Name slats -Value 3 -Min 2 -Max 4 -Step 1 -Help "how many boards"` |
 
-`-Index` counts from 0: of a `Size`, `Pos` or `Rot`, 0 is X, 1 is Y, 2 is Z. A new input or a new Repeat line has no
-named edit yet: replace the whole text for that (`PartsText`, see [model_by_command.md](model_by_command.md)).
+`-Index` counts from 0: of a `Size`, `Pos` or `Rot`, 0 is X, 1 is Y, 2 is Z. A new slider is used by nothing until a formula
+names it (a `set`); the checker says so as a warning meanwhile. A new Repeat line has no named edit yet: replace the whole
+text for that (`PartsText`, see [model_by_command.md](model_by_command.md)).
 
 A rename changes the name and every place that refers to it, and nothing that only looks like it: a part and a slider may
 both be called `leg`, which is why `-Kind` is asked for. A part cannot be deleted while another stands on it.

@@ -15,6 +15,7 @@
 //
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <string>
@@ -468,6 +469,58 @@ namespace xparts_edit
             }
         }
         R.m_Words = "a new part " + std::string(NewName) + ", a copy of " + std::string(Like) + ( nArgs ? " with its " + std::to_string( nArgs ) + ( nArgs == 1 ? " Arg line" : " Arg lines" ) : std::string() );
+        return R;
+    }
+
+    //--------------------------------------------------------------------------------------------------------------------
+    // NEW INPUT: one more line in Param, after the last one: a slider that nothing uses yet. A formula takes it up with a Set
+    // afterwards; until then the checker warns that nothing uses it. (2026-12-30: an AI that made a bench from the manual
+    // alone had to replace the whole text to add one slider.)
+    //   name "slats", value 3, from 2 to 4, in steps of 1, "how many boards the backrest has"
+    //--------------------------------------------------------------------------------------------------------------------
+    inline result NewInput( doc& D, std::string_view Name, std::string_view Value, std::string_view Min, std::string_view Max, std::string_view Step, std::string_view Help, std::string_view MadeFor = {} )
+    {
+        result R; if( Stale( D, MadeFor, R ) ) return R;
+        if( !details::isIdentifier( Name ) ) return details::Fail( "'" + std::string(Name) + "' is not a name (letters, digits and _, not starting with a digit)" );
+        for( auto p : { "min", "max", "over", "abs", "floor", "round", "sin", "cos", "tan", "sqrt", "atan2", "i", "k" } )
+            if( Name == p ) return details::Fail( "'" + std::string(Name) + "' is a word of the formulas and cannot be a name" );
+        const record* pR = D.Record( "Param" );
+        if( !pR || pR->m_Rows.empty() ) return details::Fail( "the file has no input yet: the first one is written with the whole text (a Param record with its columns)" );
+        if( D.Row( *pR, Name ) ) return details::Fail( "an input called " + std::string(Name) + " is there already" );
+        if( const record* pV = D.Record( "Value" ) ) if( D.Row( *pV, Name ) ) return details::Fail( "a value called " + std::string(Name) + " is there already" );
+        auto Number = []( std::string_view T, float& Out ) { const std::string S( T ); char* pEnd = nullptr; Out = std::strtof( S.c_str(), &pEnd ); return !S.empty() && pEnd == S.c_str() + S.size(); };
+        float v = 0, lo = 0, hi = 0, st = 0;
+        if( !Number( Value, v ) )  return details::Fail( "the value \"" + std::string(Value) + "\" is not a number" );
+        if( !Number( Min, lo ) )   return details::Fail( "the lowest value \"" + std::string(Min) + "\" is not a number" );
+        if( !Number( Max, hi ) )   return details::Fail( "the highest value \"" + std::string(Max) + "\" is not a number" );
+        if( Step.empty() ) Step = "0";
+        if( !Number( Step, st ) || st < 0 ) return details::Fail( "the step \"" + std::string(Step) + "\" is not a number from 0 up (0: any value)" );
+        if( !( lo < hi ) )         return details::Fail( "the lowest value " + std::string(Min) + " must be below the highest " + std::string(Max) );
+        if( v < lo || v > hi )     return details::Fail( "the value " + std::string(Value) + " is outside " + std::string(Min) + " to " + std::string(Max) );
+        if( Help.find( '"' ) != std::string_view::npos || Help.find( '\n' ) != std::string_view::npos ) return details::Fail( "the help text cannot hold a quote or a line break" );
+        std::string Line = " ";
+        for( auto& C : pR->m_Columns )
+        {
+            Line += ' ';
+            if(      C.m_Name == "Name" )  Line += "\"" + std::string(Name) + "\"";
+            else if( C.m_Name == "Value" ) Line += std::string(Value);
+            else if( C.m_Name == "Min" )   Line += std::string(Min);
+            else if( C.m_Name == "Max" )   Line += std::string(Max);
+            else if( C.m_Name == "Step" )  Line += std::string(Step);
+            else if( C.m_Name == "Help" )  Line += "\"" + std::string(Help) + "\"";
+            else return details::Fail( "the Param record has a column '" + C.m_Name + "' this edit does not know" );
+            Line += ' ';
+        }
+        if( st > 0 && !doc::Column( *pR, "Step" ) ) return details::Fail( "this file's inputs have no Step column (it is version 1): a step needs version 2 or later" );
+        while( !Line.empty() && Line.back() == ' ' ) Line.pop_back();
+        Line += '\n';
+        const std::size_t After = pR->m_Rows.back().m_Line, Header = pR->m_Header, Count = pR->m_Rows.size();
+        if( D.m_Lines[After].empty() || D.m_Lines[After].back() != '\n' ) D.m_Lines[After] += '\n';
+        D.m_Lines.insert( D.m_Lines.begin() + After + 1, Line );
+        details::SetCount( D, Header, Count + 1 );
+        D.Index();
+        R.m_bOk = true; R.m_Lines = { Header + 1, After + 2 };
+        R.m_Words = "a new input " + std::string(Name) + " = " + std::string(Value) + " (" + std::string(Min) + " to " + std::string(Max) + "); nothing uses it yet";
         return R;
     }
 
