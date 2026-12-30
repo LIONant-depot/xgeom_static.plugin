@@ -425,6 +425,7 @@ namespace xgeom_static_editor
                 {   // a new model: it is made from the file from now on (the path as the descriptor keeps it: from the project's folder, as Assets\Parts\stool.xparts)
                     std::error_code Ec;
                     Desc.m_ImportAsset = std::filesystem::relative(Dest, xresource_editor::g_LibMgr.m_ProjectPath, Ec).wstring();
+                    if (Desc.m_AllMeshesDetails.m_Name.empty()) Desc.m_AllMeshesDetails.m_Name = std::filesystem::path(Dest).stem().string();      // the compile refuses a final mesh without a name
                 }
                 m_Edit.m_bCompile = true;       // the accepted model is made at once, as after an edit: the person sees what they accepted
                 m_bRecenterOnReload = true;     // ... and whole: a stool in place of a workbench was a small thing in the picture
@@ -454,6 +455,17 @@ namespace xgeom_static_editor
             if (!m_Document.m_pDescriptor) return;
             const bool bNew = !parts_panel::IsParts(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_ImportAsset);
             // (PartsAccept is the one undo step; the others are queries, which the undo system runs through another door)
+            if (bNew && m_Words.m_Job.m_State == xparts_writer::job::state::preview && m_Words.m_NameFor != m_Words.m_Job.m_Candidate)
+            {   // a file name is offered, once for each written file: the model's own name in the file, with a number when that is taken
+                m_Words.m_NameFor = m_Words.m_Job.m_Candidate;
+                if (xparts::source S; m_Words.m_Name[0] == 0 && xparts::Load(S, m_Words.m_Job.m_Candidate).empty() && words_box::GoodName(S.m_Name))
+                {
+                    std::string Name = S.m_Name; std::error_code Ec;
+                    const auto Folder = std::filesystem::path(xresource_editor::g_LibMgr.m_ProjectPath) / m_Words.m_Folder;
+                    for (int n = 2; n < 100 && std::filesystem::exists(Folder / (words_box::Wide(Name) + L".xparts"), Ec); ++n) Name = S.m_Name + std::to_string(n);
+                    std::snprintf(m_Words.m_Name, sizeof(m_Words.m_Name), "%s", Name.c_str());
+                }
+            }
             DrawWords(m_Words, bNew, [this](const std::string& Line) { return Line.rfind("PartsAccept", 0) == 0 ? m_Undo.Execute(Line) : m_Undo.Query(Line); });
         }
         graph_tab::state                m_Graph;
@@ -671,6 +683,23 @@ namespace xgeom_static_editor
             auto* pGeom   = m_bHasGeom ? xresource::g_Mgr.getResource(m_GeomRef) : nullptr;
 
             if (!m_Preview.m_bReady || !pWindow) { ImGui::TextDisabled("Preview needs a GPU device (open from the editor)."); return; }
+            // The model the Words tab wrote, before Accept (see further down). Asked for here, before the picture gives up on a model that
+            // has nothing compiled yet: a new model's first written file is seen too, framed by its own box.
+            m_WordsLook.ShowFile(m_Words.m_Job.m_State == xparts_writer::job::state::preview ? m_Words.m_Job.m_Candidate : std::wstring{});
+            if (!pGeom && m_WordsLook.m_bLive && m_Preview.m_bReady)
+            {
+                auto&       S = m_Preview.m_Settings;
+                const auto& B = m_WordsLook.m_Live.m_Box;
+                const xmath::fvec3 Centre((B.m_Min[0] + B.m_Max[0]) * 0.5f, (B.m_Min[1] + B.m_Max[1]) * 0.5f, (B.m_Min[2] + B.m_Max[2]) * 0.5f);
+                const float dx = B.m_Max[0] - B.m_Min[0], dy = B.m_Max[1] - B.m_Min[1], dz = B.m_Max[2] - B.m_Min[2];
+                const float Radius = std::max(0.05f, 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz));
+                S.m_View.setViewport({ 0, 0, static_cast<int>(Avail.x), static_cast<int>(Avail.y) });
+                const float VFov = S.m_View.getFov().m_Value, HFov = 2.0f * std::atan(std::tan(VFov / 2.0f) * S.m_View.getAspect());
+                S.m_View.LookAt(Radius / std::tan(std::min(VFov, HFov) / 2.0f) * 1.15f, xmath::radian3(xmath::radian(-0.35f), xmath::radian(0.6f), xmath::radian(0.0f)), Centre);
+                m_WordsLook.DrawLive(*ImGui::GetWindowDrawList(), S.m_View.getW2C(), S.m_View.getPosition(), xmath::fmat4::fromIdentity(), Min, Avail);
+                ImGui::GetWindowDrawList()->AddText(ImVec2(Min.x + 10.0f, Min.y + 30.0f), IM_COL32(255, 200, 90, 255), "Written by the Words tab, not in the project yet: Accept or Discard there");
+                return;
+            }
             if (!pGeom)                          { ImGui::TextUnformatted("No compiled resource yet (compile the geometry)."); return; }
 
             // Drawn by xLIONRender into the preview's own view, then blitted as is into the panel (ImGui::Image would gamma encode
@@ -694,7 +723,6 @@ namespace xgeom_static_editor
                 m_Parts.DrawLive(*ImGui::GetWindowDrawList(), m_Preview.m_Settings.m_View.getW2C(), m_Preview.m_Settings.m_View.getPosition()
                                , xeditor::transform_gizmo::Matrix(xeditor::transform_gizmo::PreOf(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_PreTranslation)), Min, Avail);
             // The model the Words tab wrote, before Accept: drawn over the picture as the file stands, so that a person sees what they accept
-            m_WordsLook.ShowFile(m_Words.m_Job.m_State == xparts_writer::job::state::preview ? m_Words.m_Job.m_Candidate : std::wstring{});
             if (m_WordsLook.m_bLive && m_Document.m_pDescriptor)
             {
                 m_WordsLook.DrawLive(*ImGui::GetWindowDrawList(), m_Preview.m_Settings.m_View.getW2C(), m_Preview.m_Settings.m_View.getPosition()

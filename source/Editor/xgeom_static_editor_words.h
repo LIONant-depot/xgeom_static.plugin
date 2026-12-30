@@ -24,6 +24,7 @@ namespace xgeom_static_editor
         char                    m_Text[2048] = {};              // the Words tab: what the person typed
         char                    m_Name[65]   = {};              // the Words tab: a new model's file name, beside Accept
         std::string             m_Said;                         // the Words tab: why the last press did nothing
+        std::wstring            m_NameFor;                      // the written file a name was offered for (once: the person may clear the field)
         std::wstring            m_NumbersFor;                   // the written file the line below was worked out for
         std::string             m_Numbers;                      // the Words tab: what was written, in numbers ("'stool': 4 parts, 3 sliders")
 
