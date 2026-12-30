@@ -361,6 +361,23 @@ namespace xgeom_static_editor
             const auto& Now = m_Parts.Whole(Desc);
             return (Now.m_Errors.empty() ? std::string{} : std::string("(the checks refuse this model: PartsMistakes says why)\n")) + parts_text::Describe(m_Parts.m_Source, Now);
         } };
+        xeditor::lambda_query_cmd m_PartsSliders{ m_Undo, "PartsSliders", "Every slider (input) of the model's parts file, one a line: where it stands now, what the file says, its range and step, and what it is for. A slider's value is kept by the model, not in the file; SetPartsParameter moves one. Usage: PartsSliders", [this]() -> std::string
+        {
+            if (!m_Document.m_pDescriptor) return "PartsSliders: nothing loaded";
+            auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
+            if (!parts_panel::IsParts(Desc.m_ImportAsset)) return "PartsSliders: this model is not made from a parts file";
+            m_Parts.Sync(PartsFilePath(Desc));
+            if (!m_Parts.m_Why.empty()) return "PartsSliders: " + m_Parts.m_Why;
+            if (m_Parts.m_Source.m_Params.empty()) return "PartsSliders: the file has no inputs";
+            std::string Out; std::size_t Width = 4; for (auto& P : m_Parts.m_Source.m_Params) Width = std::max(Width, P.m_Name.size());
+            for (auto& P : m_Parts.m_Source.m_Params)
+            {
+                const bool bMoved = parts_panel::IsChanged(Desc, P);
+                Out += std::format("  {:<{}} = {:g}   ({}; {:g} to {:g}{})   {}\n", P.m_Name, Width, parts_panel::ValueOf(Desc, P), bMoved ? std::format("moved, the file says {:g}", P.m_Value) : std::string("as the file says"),
+                                   P.m_Min, P.m_Max, P.m_Step > 0 ? std::format(" in steps of {:g}", P.m_Step) : std::string{}, P.m_Help);
+            }
+            return Out;
+        } };
         words_text_cmd  m_PartsCheck{ m_Undo, "PartsCheck", "What the checks say about a parts file on disk, whether or not a model is made from it: good, with every part's place and size, or what to correct. It changes nothing. Usage: PartsCheck -File \"Assets/Parts/stool.xparts\"",
             { { "File", "The parts file: a full path, or one from the project's folder" } }, [this](const auto& Args) -> std::string
         {

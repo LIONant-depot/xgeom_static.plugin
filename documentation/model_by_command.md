@@ -97,17 +97,18 @@ xeditorcli stool\PartsMistakes
 ```
 
 `PartsDescribe` lists every part as the model stands now. `PartsMistakes` says `good`, or what the checks refuse.
+`PartsSliders` lists every slider: where it stands, what the file says, its range and what it is for.
 
 As a picture:
 
 ```
 xeditorcli stool\FrameSubject
 xeditorcli stool\SetCamera -Yaw 30 -Pitch -15
-xeditorcli CaptureWindow -File "D:\Games\stool.png"
+xeditorcli CaptureWindow -File "D:\Games\stool.png" -Panel Preview
 ```
 
-The picture is the whole editor window, with the model in its Preview panel; the file is there a second or two after the
-answer. A negative pitch looks down on the model. Yaw 0 looks at the front (the side of +z); yaw 30 shows the front and
+`-Panel Preview` gives the model's view alone; `-Panel Graph` the graph; without `-Panel` the whole editor window. The
+file is there a second or two after the answer. A negative pitch looks down on the model. Yaw 0 looks at the front (the side of +z); yaw 30 shows the front and
 the right side. `GetCamera` says where the camera is.
 
 ## 5. Change it
@@ -123,7 +124,7 @@ Three ways, each one step of the editor's Undo:
 A slider's value is kept by the model, not in the file: after `SetPartsParameter -Name width -Value 1.8` the file still
 says 1.5. It also stays when the whole text is replaced, so `PartsTextInfo` (the text by itself) and `PartsDescribe` (the
 model as the sliders stand) can give different sizes. `SetPartsParameter -Name width -Value file` puts a slider back to
-the file's value. `ListProperties -Filter PartsParameters` lists the sliders that stand away from the file.
+the file's value. `PartsSliders` shows which sliders stand away from the file.
 
 In `PartsEdit` and `PartsWhy`, `-Index` counts from 0: of a Size, 0 is X, 1 is Y, 2 is Z.
 
@@ -140,7 +141,8 @@ xeditorcli stool\Save
 `Undo` takes back the last step, whoever made it: you, or the person with the mouse. After an undone `PartsText` the old
 text is back in the file. `Save` writes the model and its settings to the project; a new model is on disk after its first `Save`. The global
 `Unsaved` may still name the `Resource database`: that is the project's list of assets, which the person's own Save All
-(`SaveAssets`) writes. It writes every changed asset of the project, so leave it to the person, or ask them.
+(`SaveAssets`) writes. It writes every changed asset of the project, so leave it to the person, or ask them. Your model
+does not need it.
 
 ## What the person sees and can do meanwhile
 
