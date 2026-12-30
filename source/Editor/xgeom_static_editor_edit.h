@@ -9,7 +9,7 @@
 // What the edit did and what the checker says afterwards is kept for PartsEditInfo; a command that worked answers nothing.
 #include "plugins/xgeom_static.plugin/source/Editor/xparts_edit.h"
 #include "plugins/xgeom_static.plugin/source/Editor/xparts_writer.h"
-#include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_editor_words.h"
+#include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_editor_text.h"
 
 namespace xgeom_static_editor
 {
@@ -66,7 +66,7 @@ namespace xgeom_static_editor
         {
             std::wstring Path; const std::string Why = m_File(Path);
             xeditor::WriteString(File, m_Doc.Snapshot());
-            xeditor::WriteString(File, Why.empty() ? words_box::Narrow(Path) : std::string{});
+            xeditor::WriteString(File, Why.empty() ? parts_text::Narrow(Path) : std::string{});
             xeditor::WriteString(File, Why.empty() ? xparts_writer::ReadAll(Path) : std::string{});
         }
 
@@ -76,7 +76,7 @@ namespace xgeom_static_editor
             std::wstring Path;
             if (const std::string Why = m_File(Path); !Why.empty()) return "PartsEdit: " + Why;
             const std::string Before = xparts_writer::ReadAll(Path);
-            if (Before.empty()) return "PartsEdit: the parts file is empty or cannot be read: " + words_box::Narrow(Path);
+            if (Before.empty()) return "PartsEdit: the parts file is empty or cannot be read: " + parts_text::Narrow(Path);
 
             xparts_edit::doc D; D.Parse(Before);
             const std::string Do = Arg(m_hDo), Rev = Arg(m_hRev), Name = Arg(m_hName), To = Arg(m_hTo);
@@ -111,7 +111,7 @@ namespace xgeom_static_editor
 
             if (!R) return "PartsEdit: " + R.m_Words;
             const std::string After = D.Text();
-            if (After != Before && !xparts_writer::WriteAll(Path, After)) return "PartsEdit: the parts file could not be written: " + words_box::Narrow(Path);
+            if (After != Before && !xparts_writer::WriteAll(Path, After)) return "PartsEdit: the parts file could not be written: " + parts_text::Narrow(Path);
             m_Box.m_Last     = R.m_Words + (R.m_Lines.empty() ? std::string{} : (R.m_Lines.size() == 1 ? "; line " : "; lines ") + edit_box::Lines(R.m_Lines));
             m_Box.m_Checker  = xparts_writer::Check(Path);
             m_Box.m_bCompile = After != Before;
@@ -123,7 +123,7 @@ namespace xgeom_static_editor
             m_Doc.Restore(xeditor::ReadString(File));
             const std::string Path = xeditor::ReadString(File), Text = xeditor::ReadString(File);
             if (Path.empty()) return;
-            const std::wstring W = words_box::Wide(Path);
+            const std::wstring W = parts_text::Wide(Path);
             if (xparts_writer::ReadAll(W) != Text) { (void)xparts_writer::WriteAll(W, Text); m_Box.m_bCompile = true; }
             m_Box.m_Last    = "the last edit was undone";
             m_Box.m_Checker = xparts_writer::Check(W);

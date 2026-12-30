@@ -43,6 +43,7 @@ Run as `<resource name>\<Command>` (see `list`) or `ResourceEditorCommand -Asset
 | `RemoveUnusedImportedResources` | removes the imported resources this one no longer makes (a material left the model, an import is off): Material Instances, Textures, Skeleton, Animations, with the edits they hold (undoable: the files and the library entries come back). The Description panel shows the button (with a confirmation) while there are some; the asset browser draws them dimmed. |
 | `ApplyImportCompressions` | sets the compression of the generated textures to the `ImportMaterials` compressions (a color map, a color map that cuts out, a normal map, the ORME), overwriting what was chosen for them; textures of a constant stay as they are (undoable). The Description panel has the button, with a confirmation. |
 | `Statistics` | meshes, vertices, submeshes and so on of the compiled geometry |
+| `PartsCheck -File`, `PartsText -File [-Name]`, `PartsDescribe`, `PartsMistakes`, `SetPartsParameter -Name -Value`, `PartsEdit ...`, `PartsGraph`, `PartsWhy`, `PartsRevision`, `PartsCollision`, `PartsHandles`, `PickPart -U -V` | a model written as a parts file: see [model_by_command.md](model_by_command.md) (making one from nothing, for an AI or a script) and [parts_format.md](parts_format.md) (the file) |
 
 Each node command snapshots the descriptor first, so undo restores everything it touched (groups, ungrouped meshes, the deleted list and the
 material reference counts). A node is named by its path from the scene root, e.g. `RootNode/Armature/Body`.

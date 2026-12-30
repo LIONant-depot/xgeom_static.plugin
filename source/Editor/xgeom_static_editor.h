@@ -17,7 +17,7 @@
 #include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_editor_preview.h"
 #include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_thumbnail.h"
 #include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_editor_parts.h"
-#include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_editor_words.h"
+#include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_editor_text.h"
 #include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_editor_edit.h"
 #include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_editor_graph.h"
 #include "dependencies/xresource_pipeline_v2/source/editor/xresource_editor_resources.h"
@@ -270,7 +270,7 @@ namespace xgeom_static_editor
             , m_ListNodes(m_Undo, m_Document, m_Details)
             , m_Import(m_Undo, m_Document, &GetImportSlots)
             , m_SetPreview(m_Undo, m_Preview.m_Settings), m_ListPreview(m_Undo, m_Preview.m_Settings)
-            , m_Statistics(m_Undo, "Statistics", "The statistics of the compiled geometry (meshes, vertices, sizes). Usage: Statistics", [this] { return xeditor::cmd_util::ListProperties({ xproperty::getObject(m_Info), &m_Info }, {}); })
+            , m_Statistics(m_Undo, "Statistics", "The statistics of the compiled geometry (meshes, vertices, sizes). Usage: Statistics", [this]() -> std::string { if (!m_bHasGeom) return "Statistics: there is no compiled model yet (Compile, then CompileStatus says how it went)"; return xeditor::cmd_util::ListProperties({ xproperty::getObject(m_Info), &m_Info }, {}); })
             , m_DumpGI(m_Undo, "DumpGI", "The preview's GI surfels to GIDump.csv in the compile log folder, as the Level's DumpGI (per surfel: the solver's light, the shown light, validity, the captured albedo and emission). A GI view must be on. Usage: DumpGI"
                 , [this]
                 {
@@ -300,11 +300,9 @@ namespace xgeom_static_editor
             AddPanel("Rendering Settings", dock::left,   [this] { m_SettingsInspector.Show(); });
             AddPanel("Preview",            dock::center, [this] { RenderPreview(); });
             AddPanel("Scene Hierarchy",    dock::left_bottom, [this] { RenderHierarchy(); });
-            AddPanel("Description",        dock::right,  [this] { (void)m_Words.m_Job.Poll(); TakeUpCompile(); DrawPartsParameters(); m_Import.DrawUnusedButton(); m_DescriptorInspector.Show(); });
+            AddPanel("Description",        dock::right,  [this] { DrawPartsParameters(); m_Import.DrawUnusedButton(); m_DescriptorInspector.Show(); });
             // Only a model made from a parts file has a graph. For every other model the panel is not there at all: as a tab it stood in
             // front of the picture of every model whose saved layout was older than the panel (Bistro's, 2026-12-30)
-            // The box in which a person types what they want (the Kimodo tab's pattern). Not for a model imported from another kind of file.
-            AddPanel("Words",              dock::right,  [this] { (void)m_Words.m_Job.Poll(); TakeUpCompile(); DrawPartsWords(); }, 0, [this] { return WordsFit(); });
             AddPanel("Graph",              dock::bottom, [this] { DrawPartsGraph(); }, 0, [this] { std::wstring Path; return PartsFileOf(Path).empty(); });
 
             if (pDevice && m_Preview.Init(*pDevice)) ReloadResource();
@@ -314,6 +312,9 @@ namespace xgeom_static_editor
 
         void OnCompileStarted() noexcept override { if (m_Document.m_pDescriptor) m_Parts.OnCompileStarted(static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor)); }
         void OnCompiled() noexcept override { m_Parts.OnCompiled(); ReloadResource(); }
+        // Once a frame, whichever panel is in front or hidden: what a parts file needs from its model. (Until 2026-12-30 this was the
+        // Description panel's work, so a model driven by commands with that panel behind another got no mesh name, no materials and no compile.)
+        void RenderExtraWindows(const ImGuiWindowClass&) noexcept override { KeepPartsFile(); }
 
         // A parts file's parameters as sliders, above the descriptor. Moving one shows the new model at once (the parts library works it
         // out, drawn flat over the preview); letting go makes the edit one undo step and starts the compile that replaces the picture.
@@ -341,103 +342,64 @@ namespace xgeom_static_editor
             m_Parts.Sync(std::format(L"{}/{}", xresource_editor::g_LibMgr.m_ProjectPath, Desc.m_ImportAsset));
             return m_Parts.CollisionAnswer(Desc);
         } };
-        // A model from words: the commands of the box (xgeom_static_editor_words.h). The writer runs outside the editor and is polled
-        // once a frame; what it wrote lies in the project's Cache\Temp until PartsAccept.
-        words_box       m_Words;
-        parts_panel     m_WordsLook;                     // shows the written model over the picture while it is a preview (ShowFile)
-        bool            m_bRecenterOnReload = false;     // the camera frames the model when it is next loaded (set by PartsAccept and its Undo)
+        // A model's parts file as a whole text, for whoever writes it outside the editor (xgeom_static_editor_text.h)
+        bool            m_bRecenterOnReload = false;     // the camera frames the model when it is next loaded (set by PartsText and its Undo)
+        std::wstring    m_PartsFolder = L"Assets\\Parts";      // where a new model's file is saved, inside the project
         std::wstring    PartsFilePath(const xgeom_static::descriptor& Desc) const noexcept { return std::format(L"{}/{}", xresource_editor::g_LibMgr.m_ProjectPath, Desc.m_ImportAsset); }
-        words_text_cmd  m_PartsGenerate{ m_Undo, "PartsGenerate", "Writes a model from words: a new one, or a change to this model's parts file. It runs outside the editor (PartsWriterInfo says how far it is) and nothing is saved until PartsAccept. Usage: PartsGenerate -Words \"a workbench, 1.8 m, with a shelf\"",
-            { { "Words", "What the model is, or what to change, in plain words" } }, [this](const auto& Args) -> std::string
+        static std::wstring InProject(const std::string& Typed) noexcept
         {
-            if (!m_Document.m_pDescriptor) return "PartsGenerate: nothing loaded";
-            if (!Args[0].first) return "PartsGenerate: -Words \"...\" says what the model is";
-            if (const auto Why = m_Words.WhyNot(); !Why.empty()) return "PartsGenerate: to generate: " + Why;
+            const std::filesystem::path P(parts_text::Wide(Typed));
+            return P.is_absolute() ? P.wstring() : (std::filesystem::path(xresource_editor::g_LibMgr.m_ProjectPath) / P).wstring();
+        }
+        xeditor::lambda_query_cmd m_PartsDescribe{ m_Undo, "PartsDescribe", "Every part of the model of a parts file as the sliders stand, one a line: its name, where it is and how big (its box in metres: x left to right, y up from the floor, z back to front) and its material. Usage: PartsDescribe", [this]() -> std::string
+        {
+            if (!m_Document.m_pDescriptor) return "PartsDescribe: nothing loaded";
             auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
-            if (!Desc.m_ImportAsset.empty() && !parts_panel::IsParts(Desc.m_ImportAsset)) return "PartsGenerate: this model is imported from a file that is not a parts file; make a new model for a written one";
-            const std::string Page = xparts_writer::ReadAll(m_Words.Page());
-            if (Page.empty()) return "PartsGenerate: the format page is empty or missing: " + words_box::Narrow(m_Words.Page());
-            const std::string Current = Desc.m_ImportAsset.empty() ? std::string{} : xparts_writer::ReadAll(PartsFilePath(Desc));
-            std::string Error;
-            if (!m_Words.m_Job.Start(m_Words.m_Settings, m_Document.m_TempDir, Page, Args[0].second, Current, Error)) return "PartsGenerate: " + Error;
-            return Current.empty() ? "PartsGenerate: writing a new model" : "PartsGenerate: writing a change to " + words_box::Narrow(Desc.m_ImportAsset);
+            if (!parts_panel::IsParts(Desc.m_ImportAsset)) return "PartsDescribe: this model is not made from a parts file";
+            m_Parts.Sync(PartsFilePath(Desc));
+            if (!m_Parts.m_Why.empty()) return "PartsDescribe: " + m_Parts.m_Why;
+            const auto& Now = m_Parts.Whole(Desc);
+            return (Now.m_Errors.empty() ? std::string{} : std::string("(the checks refuse this model: PartsMistakes says why)\n")) + parts_text::Describe(m_Parts.m_Source, Now);
         } };
-        words_text_cmd  m_PartsWriterSettings{ m_Undo, "PartsWriterSettings", "The writer of PartsGenerate, for this editor (not saved, not undo steps); without arguments it says how they stand. Usage: PartsWriterSettings [-Command \"program arguments\"] [-Rounds 5] [-Timeout 180] [-Folder Assets\\Parts] [-Page file]. The command reads the request on its standard input and writes the file's text to its standard output",
-            { { "Command", "The writer's command line. Empty text: the environment's XLION_PARTS_WRITER" }, { "Rounds", "How often the writer may try, 1 to 10" }, { "Timeout", "Seconds one round may take, 5 to 900" },
-              { "Folder", "Where a new model's parts file is saved, inside the project" }, { "Page", "The format page the writer gets. Empty text: the plugin's own" } }, [this](const auto& Args) -> std::string
+        words_text_cmd  m_PartsCheck{ m_Undo, "PartsCheck", "What the checks say about a parts file on disk, whether or not a model is made from it: good, with every part's place and size, or what to correct. It changes nothing. Usage: PartsCheck -File \"Assets/Parts/stool.xparts\"",
+            { { "File", "The parts file: a full path, or one from the project's folder" } }, [this](const auto& Args) -> std::string
         {
-            if (m_Words.m_Job.m_State == xparts_writer::job::state::writing && (Args[0].first || Args[1].first || Args[2].first || Args[4].first)) return "PartsWriterSettings: a model is being written; PartsDiscard stops it";
-            if (Args[1].first) { int N = 0; if (std::from_chars(Args[1].second.data(), Args[1].second.data() + Args[1].second.size(), N).ec != std::errc{} || N < 1 || N > 10) return "PartsWriterSettings: -Rounds takes 1 to 10"; m_Words.m_Settings.m_Rounds = N; }
-            if (Args[2].first) { float T = 0; if (std::from_chars(Args[2].second.data(), Args[2].second.data() + Args[2].second.size(), T).ec != std::errc{} || T < 5 || T > 900) return "PartsWriterSettings: -Timeout takes 5 to 900 seconds"; m_Words.m_Settings.m_TimeoutSeconds = T; }
-            if (Args[3].first)
-            {
-                const std::filesystem::path F(words_box::Wide(Args[3].second));
-                if (F.empty() || F.is_absolute() || Args[3].second.find("..") != std::string::npos) return "PartsWriterSettings: -Folder is a folder inside the project, such as Assets\\Parts";
-                m_Words.m_Folder = F.wstring();
-            }
-            if (Args[0].first) m_Words.m_Settings.m_Command = words_box::Wide(Args[0].second);
-            if (Args[4].first) m_Words.m_Page = words_box::Wide(Args[4].second);
-            const auto Why = m_Words.WhyNot();
-            return std::format("PartsWriterSettings: command '{}', rounds {}, timeout {:.0f} s, folder '{}', page '{}'{}", words_box::Narrow(xparts_writer::WriterOf(m_Words.m_Settings)), m_Words.m_Settings.m_Rounds,
-                m_Words.m_Settings.m_TimeoutSeconds, words_box::Narrow(m_Words.m_Folder), words_box::Narrow(m_Words.Page()), Why.empty() ? std::string{} : ". To generate: " + Why);
+            if (!Args[0].first || Args[0].second.empty()) return "PartsCheck: -File is missing. Usage: PartsCheck -File \"Assets/Parts/stool.xparts\"";
+            bool bGood = false; return "PartsCheck: " + parts_text::CheckFile(InProject(Args[0].second), bGood);
         } };
-        xeditor::lambda_query_cmd m_PartsWriterInfo{ m_Undo, "PartsWriterInfo", "How far PartsGenerate is: idle, writing (round and seconds), preview (what was written, not yet saved), failed (what the checker still said). Usage: PartsWriterInfo", [this]() -> std::string
-        {
-            (void)m_Words.m_Job.Poll();
-            std::string Text = "PartsWriterInfo: " + m_Words.m_Job.Info();
-            if (m_Words.m_Job.m_State == xparts_writer::job::state::preview)
-            {   // what was written, in numbers: the parts and the sliders, as the reader works them out
-                xparts::source S;
-                if (xparts::Load(S, m_Words.m_Job.m_Candidate).empty())
-                {
-                    const auto M = xparts::Evaluate(S);
-                    Text += std::format(". '{}': {} parts, {} sliders, {} mistakes", S.m_Name, M.m_Solids.size(), S.m_Params.size(), M.m_Errors.size());
-                }
-            }
-            else if (m_Words.m_Job.m_State == xparts_writer::job::state::idle) { if (const auto Why = m_Words.WhyNot(); !Why.empty()) Text += ". To generate: " + Why; }
-            return Text;
-        } };
-        xeditor::lambda_query_cmd m_PartsDiscard{ m_Undo, "PartsDiscard", "Drops the model PartsGenerate wrote (nothing was saved), or stops the writer while it writes (the Cancel button). Usage: PartsDiscard", [this]() -> std::string
-        {
-            if (m_Words.m_Job.Cancel()) return "PartsDiscard: " + m_Words.m_Job.m_Status;
-            if (m_Words.m_Job.m_State == xparts_writer::job::state::idle) return "PartsDiscard: there is nothing to drop";
-            m_Words.m_Job.Discard();
-            return "PartsDiscard: " + m_Words.m_Job.m_Status;
-        } };
-        words_accept_cmd m_PartsAccept{ m_Undo, m_Document,
+        parts_text_cmd  m_PartsText{ m_Undo, m_Document,
             [this](const std::string& Name, std::wstring& Dest) -> std::string
             {
                 if (!m_Document.m_pDescriptor) return "nothing loaded";
                 auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
                 if (parts_panel::IsParts(Desc.m_ImportAsset))
                 {
-                    if (!Name.empty()) return "this model has its parts file already; PartsAccept without -Name replaces it (one Undo puts it back)";
+                    if (!Name.empty()) return "this model has its parts file already; PartsText without -Name replaces its text (one Undo puts it back)";
                     Dest = PartsFilePath(Desc); return {};
                 }
                 if (!Desc.m_ImportAsset.empty()) return "this model is imported from a file that is not a parts file";
-                if (!words_box::GoodName(Name)) return "a new model needs -Name: letters, digits and _";
-                Dest = (std::filesystem::path(xresource_editor::g_LibMgr.m_ProjectPath) / m_Words.m_Folder / (words_box::Wide(Name) + L".xparts")).wstring();
+                if (!parts_text::GoodName(Name)) return "this model has no parts file yet, so it needs -Name: letters, digits and _";
+                Dest = (std::filesystem::path(xresource_editor::g_LibMgr.m_ProjectPath) / m_PartsFolder / (parts_text::Wide(Name) + L".xparts")).wstring();
                 std::error_code Ec;
                 if (std::filesystem::exists(Dest, Ec)) return "a parts file of that name is there already; take another -Name";
                 return {};
             },
             [this](const std::wstring& Dest) -> std::string
             {
-                (void)m_Words.m_Job.Poll();
-                xparts_writer::job::accepted A; std::string Error;
-                if (!m_Words.m_Job.Accept(Dest, A, Error)) return Error;
                 auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
                 if (!parts_panel::IsParts(Desc.m_ImportAsset))
                 {   // a new model: it is made from the file from now on (the path as the descriptor keeps it: from the project's folder, as Assets\Parts\stool.xparts)
                     std::error_code Ec;
                     Desc.m_ImportAsset = std::filesystem::relative(Dest, xresource_editor::g_LibMgr.m_ProjectPath, Ec).wstring();
-                    if (Desc.m_AllMeshesDetails.m_Name.empty()) Desc.m_AllMeshesDetails.m_Name = std::filesystem::path(Dest).stem().string();      // the compile refuses a final mesh without a name
                 }
-                m_Edit.m_bCompile = true;       // the accepted model is made at once, as after an edit: the person sees what they accepted
-                m_bRecenterOnReload = true;     // ... and whole: a stool in place of a workbench was a small thing in the picture
+                m_Edit.m_bCompile = true;       // the model is made at once, as after an edit
+                m_bRecenterOnReload = true;     // ... and seen whole: a stool in place of a workbench was a small thing in the picture
                 return {};
             },
-            [this](const std::string& Text) { m_Words.m_Job.Reoffer(Text); m_Edit.m_bCompile = true; m_bRecenterOnReload = true; } };
+            [](const std::string& Typed) { return InProject(Typed); },
+            [this] { m_Edit.m_bCompile = true; m_bRecenterOnReload = true; } };
+        xeditor::lambda_query_cmd m_PartsTextInfo{ m_Undo, "PartsTextInfo", "What the last PartsText that worked said: where the text went and what the checks say about it. Usage: PartsTextInfo", [this]() -> std::string
+        { return "PartsTextInfo: " + (m_PartsText.m_Last.empty() ? std::string("no text was put in yet") : m_PartsText.m_Last); } };
 
         // The named edits of the parts file (the edit contract): every view changes the file through PartsEdit; the three
         // commands after it only read. The text is read from the file each time: the file is the one thing saved.
@@ -450,30 +412,6 @@ namespace xgeom_static_editor
             Path = PartsFilePath(Desc); return {};
         }
         // The Graph panel: the file read again only when it changed on disk (its time), the checker asked with it
-        bool WordsFit() const noexcept
-        {
-            if (!m_Document.m_pDescriptor) return false;
-            const auto& Asset = static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_ImportAsset;
-            return Asset.empty() || parts_panel::IsParts(Asset);
-        }
-        void DrawPartsWords() noexcept
-        {
-            if (!m_Document.m_pDescriptor) return;
-            const bool bNew = !parts_panel::IsParts(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_ImportAsset);
-            // (PartsAccept is the one undo step; the others are queries, which the undo system runs through another door)
-            if (bNew && m_Words.m_Job.m_State == xparts_writer::job::state::preview && m_Words.m_NameFor != m_Words.m_Job.m_Candidate)
-            {   // a file name is offered, once for each written file: the model's own name in the file, with a number when that is taken
-                m_Words.m_NameFor = m_Words.m_Job.m_Candidate;
-                if (xparts::source S; m_Words.m_Name[0] == 0 && xparts::Load(S, m_Words.m_Job.m_Candidate).empty() && words_box::GoodName(S.m_Name))
-                {
-                    std::string Name = S.m_Name; std::error_code Ec;
-                    const auto Folder = std::filesystem::path(xresource_editor::g_LibMgr.m_ProjectPath) / m_Words.m_Folder;
-                    for (int n = 2; n < 100 && std::filesystem::exists(Folder / (words_box::Wide(Name) + L".xparts"), Ec); ++n) Name = S.m_Name + std::to_string(n);
-                    std::snprintf(m_Words.m_Name, sizeof(m_Words.m_Name), "%s", Name.c_str());
-                }
-            }
-            DrawWords(m_Words, bNew, [this](const std::string& Line) { return Line.rfind("PartsAccept", 0) == 0 ? m_Undo.Execute(Line) : m_Undo.Query(Line); });
-        }
         graph_tab::state                m_Graph;
         std::string                     m_GraphText, m_GraphChecker, m_GraphNotes;      // (notes: warnings and remarks about a good file)
         std::filesystem::file_time_type m_GraphTime{};
@@ -543,27 +481,31 @@ namespace xgeom_static_editor
             const auto Name = m_Parts.Pick(Desc, m_Preview.m_Settings.m_View.getW2C(), m_Preview.m_Settings.m_View.getPosition(), PartsL2W(), m_PartsPicture, ImVec2(U * m_PartsPicture.x, V * m_PartsPicture.y));
             return Name.empty() ? std::string("nothing") : m_Parts.PickedText();
         }
-        void DrawPartsParameters() noexcept
+        void KeepPartsFile() noexcept
         {
+            TakeUpCompile();
             if (!m_Document.m_pDescriptor) return;
             auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
             if (!parts_panel::IsParts(Desc.m_ImportAsset)) { m_Parts.m_bLive = false; return; }
-            m_Parts.Sync(std::format(L"{}/{}", xresource_editor::g_LibMgr.m_ProjectPath, Desc.m_ImportAsset));
+            m_Parts.Sync(PartsFilePath(Desc));
             if (Desc.m_bMergeAllMeshes && Desc.m_AllMeshesDetails.m_Name.empty() && m_Parts.m_Why.empty() && !m_Parts.m_Source.m_Name.empty())
             {   // a model just made from a parts file: the final mesh takes the file's own name, so it compiles without one more thing to type
                 Desc.m_AllMeshesDetails.m_Name = m_Parts.m_Source.m_Name;
                 m_Document.m_bDirty = true;
             }
             if (m_Parts.ApplyMaterials(Desc, &FindProjectMaterial)) { m_Document.m_bDirty = true; (void)m_Undo.Query("Compile"); }     // the model is made again with the material the file names
+            m_Parts.Follow(Desc);
+            if (m_Parts.WantsCompile(Desc)) (void)m_Undo.Query("Compile");     // the sliders stand somewhere else than the compiled model and nobody holds one
+        }
+        void DrawPartsParameters() noexcept
+        {
+            if (!m_Document.m_pDescriptor) return;
+            auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
+            if (!parts_panel::IsParts(Desc.m_ImportAsset)) return;
+            m_Parts.Sync(PartsFilePath(Desc));
             const auto Change = m_Parts.Draw(Desc, [this] { return m_Document.Snapshot(); });
             m_Parts.DrawMaterialNotes();
-            m_Parts.Follow(Desc);
-            if (Change == parts_panel::change::none)
-            {
-                if (m_Parts.WantsCompile(Desc)) (void)m_Undo.Query("Compile");     // the sliders stand somewhere else than the compiled model and nobody holds one
-                return;
-            }
-            AfterPartsChange(Change);
+            if (Change != parts_panel::change::none) AfterPartsChange(Change);
         }
 
         // A slider moved or was let go, in its row or by a handle in the picture
@@ -579,7 +521,7 @@ namespace xgeom_static_editor
                                                            : std::format("SetPartsParameter -Name {} -Value {}", xeditor::Quote(m_Parts.m_EditName), m_Parts.m_EditValue);
             xeditor::LogConsole(Line, xeditor::log_source::User);
             if (auto Err = m_Undo.Execute(Line); !Err.empty()) xeditor::NotifyToast(std::format("edit failed: {}", Err));
-        }       // the compile starts on the next frame (WantsCompile), as it does after an undo
+        }       // the compile starts with KeepPartsFile (WantsCompile), as it does after an undo
 
         // How many of the project's own material instances have this name (the generated ones of a model are not the project's own, and
         // neither is one in the trash: the same rule as the picker of a material slot). Out: the one, when it is one.
@@ -695,23 +637,6 @@ namespace xgeom_static_editor
             auto* pGeom   = m_bHasGeom ? xresource::g_Mgr.getResource(m_GeomRef) : nullptr;
 
             if (!m_Preview.m_bReady || !pWindow) { ImGui::TextDisabled("Preview needs a GPU device (open from the editor)."); return; }
-            // The model the Words tab wrote, before Accept (see further down). Asked for here, before the picture gives up on a model that
-            // has nothing compiled yet: a new model's first written file is seen too, framed by its own box.
-            m_WordsLook.ShowFile(m_Words.m_Job.m_State == xparts_writer::job::state::preview ? m_Words.m_Job.m_Candidate : std::wstring{});
-            if (!pGeom && m_WordsLook.m_bLive && m_Preview.m_bReady)
-            {
-                auto&       S = m_Preview.m_Settings;
-                const auto& B = m_WordsLook.m_Live.m_Box;
-                const xmath::fvec3 Centre((B.m_Min[0] + B.m_Max[0]) * 0.5f, (B.m_Min[1] + B.m_Max[1]) * 0.5f, (B.m_Min[2] + B.m_Max[2]) * 0.5f);
-                const float dx = B.m_Max[0] - B.m_Min[0], dy = B.m_Max[1] - B.m_Min[1], dz = B.m_Max[2] - B.m_Min[2];
-                const float Radius = std::max(0.05f, 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz));
-                S.m_View.setViewport({ 0, 0, static_cast<int>(Avail.x), static_cast<int>(Avail.y) });
-                const float VFov = S.m_View.getFov().m_Value, HFov = 2.0f * std::atan(std::tan(VFov / 2.0f) * S.m_View.getAspect());
-                S.m_View.LookAt(Radius / std::tan(std::min(VFov, HFov) / 2.0f) * 1.15f, xmath::radian3(xmath::radian(-0.35f), xmath::radian(0.6f), xmath::radian(0.0f)), Centre);
-                m_WordsLook.DrawLive(*ImGui::GetWindowDrawList(), S.m_View.getW2C(), S.m_View.getPosition(), xmath::fmat4::fromIdentity(), Min, Avail);
-                ImGui::GetWindowDrawList()->AddText(ImVec2(Min.x + 10.0f, Min.y + 30.0f), IM_COL32(255, 200, 90, 255), "Written by the Words tab, not in the project yet: Accept or Discard there");
-                return;
-            }
             if (!pGeom)                          { ImGui::TextUnformatted("No compiled resource yet (compile the geometry)."); return; }
 
             // Drawn by xLIONRender into the preview's own view, then blitted as is into the panel (ImGui::Image would gamma encode
@@ -734,13 +659,6 @@ namespace xgeom_static_editor
             if (m_Parts.m_bLive && m_Document.m_pDescriptor)       // a slider is moving, or its compile is on the way: the model as the sliders stand
                 m_Parts.DrawLive(*ImGui::GetWindowDrawList(), m_Preview.m_Settings.m_View.getW2C(), m_Preview.m_Settings.m_View.getPosition()
                                , xeditor::transform_gizmo::Matrix(xeditor::transform_gizmo::PreOf(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_PreTranslation)), Min, Avail);
-            // The model the Words tab wrote, before Accept: drawn over the picture as the file stands, so that a person sees what they accept
-            if (m_WordsLook.m_bLive && m_Document.m_pDescriptor)
-            {
-                m_WordsLook.DrawLive(*ImGui::GetWindowDrawList(), m_Preview.m_Settings.m_View.getW2C(), m_Preview.m_Settings.m_View.getPosition()
-                                   , xeditor::transform_gizmo::Matrix(xeditor::transform_gizmo::PreOf(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_PreTranslation)), Min, Avail);
-                ImGui::GetWindowDrawList()->AddText(ImVec2(Min.x + 10.0f, Min.y + 30.0f), IM_COL32(255, 200, 90, 255), "Written by the Words tab, not in the project yet: Accept or Discard there");
-            }
             if (m_Document.m_pDescriptor && parts_panel::IsParts(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_ImportAsset))
             {   // a click on a part (not a drag, which turns the view) picks it: its line shows in the panel and it lights up here
                 auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
