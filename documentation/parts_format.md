@@ -380,6 +380,68 @@ Things that are easy to get wrong:
 - `Pos` is the centre: a 0.03 high foot standing on the floor has its centre at Y = 0.015.
 - Every text needs its quotes, also numbers inside `sss` columns: `"0.5" "0.03" "0.5"`.
 
+## A whole file as it is written today (version 4)
+
+Every column of the newest version is here: `Step` in `Param`, `Size` in `Material`, `Glow` and `Opacity` in `Finish`. It
+is a garden bench with a backrest of three boards and two armrests; the checker says good: 1.5 x 0.9 x 0.5 m, 11 solids,
+228 triangles. Start a new file from this one.
+
+```
+// A garden bench with a backrest and two armrests. Metres, Y is up, the floor is Y = 0, the front is +Z.
+
+[ Parts : 1 ]
+{ Name:s          Version:d  Size:sss                          Triangles:d }
+  "garden_bench"      4      "width" "back_height" "depth"        400
+
+[ Param : 6 ]
+{ Name:s         Value:f  Min:f  Max:f  Step:f  Help:s }
+  "width"        1.5      1.0    2.4    0.05    "outer width of the bench, armrest to armrest"
+  "depth"        0.5      0.4    0.7    0.01    "front to back"
+  "seat_height"  0.45     0.35   0.5    0.01    "floor to the seat's top face"
+  "arm_height"   0.65     0.6    0.75   0.01    "floor to the underside of the armrests"
+  "back_height"  0.9      0.85   1.1    0.01    "floor to the top of the backrest"
+  "slats"        3        2      4      1       "how many boards the backrest has"
+
+[ Value : 4 ]
+{ Name:s   Formula:s }
+  "post"   "0.06"
+  "lx"     "width/2 - post/2"
+  "lz"     "depth/2 - post/2"
+  "n"      "round(slats)"
+
+[ Material : 2 ]
+{ Name:s   Path:s  Size:f }
+  "wood"   ""      0.5
+  "iron"   ""      1
+
+[ Finish : 2 ]
+{ Material:s  Color:fff          Rough:f  Metal:f  Glow:f  Opacity:f }
+  "wood"      0.55 0.36 0.20     0.7      0        0       1
+  "iron"      0.12 0.13 0.14     0.5      1        0       1
+
+[ Part : 6 ]
+{ Name:s       Shape:s  Size:sss                              Pos:sss                                  Rot:sss      Mirror:s  On:s                        Material:s }
+  "leg_front"  "box"    "post" "arm_height" "post"            "lx" "arm_height/2" "lz"                 "0" "0" "0"  "x"       "floor"                     "iron"
+  "leg_back"   "box"    "post" "back_height" "post"           "lx" "back_height/2" "-lz"               "0" "0" "0"  "x"       "floor"                     "iron"
+  "seat"       "box"    "width - 2*post" "0.04" "depth"       "0" "seat_height - 0.02" "0"             "0" "0" "0"  "-"       "all:leg_front all:leg_back"   "wood"
+  "backrest"   "box"    "width - 2*post" "0.08" "0.04"        "0" "back_height - 0.04" "-lz"           "0" "0" "0"  "-"       "all:leg_back"              "wood"
+  "rail"       "box"    "width - 2*post" "0.04" "0.03"        "0" "0.15" "lz"                          "0" "0" "0"  "-"       "all:leg_front"             "iron"
+  "armrest"    "box"    "post" "0.03" "depth"                 "lx" "arm_height + 0.015" "0"            "0" "0" "0"  "x"       "same:leg_front same:leg_back" "wood"
+
+[ Arg : 2 ]
+{ Part:s      Name:s   Value:s }
+  "seat"      "bevel"  "0.004"
+  "armrest"   "bevel"  "0.004"
+
+[ Repeat : 1 ]
+{ Part:s      Count:s  Step:sss         Turn:s }
+  "backrest"  "n"      "0" "-0.11" "0"  "0"
+```
+
+What to notice: the back legs are longer than the front ones and carry the backrest; `Mirror "x"` makes the second leg and
+the second armrest; the armrest lies on both legs of its own side (`same:`); the `Repeat` makes the three boards, each
+0.11 m lower; `slats` is a slider in steps of 1, and `round(slats)` makes sure it counts.
+
 ## Finish: what a material looks like
 
 ```
