@@ -141,7 +141,7 @@ namespace xgeom_static_editor
         }
         inline const char* RoleOf(xparts_edit::role R) noexcept
         {
-            switch (R) { case xparts_edit::role::FORMULA: return "size"; case xparts_edit::role::STANDS_ON: return "stands on"; case xparts_edit::role::MATERIAL: return "material"; default: return "model"; }
+            switch (R) { case xparts_edit::role::FORMULA: return "size"; case xparts_edit::role::STANDS_ON: return "stands on"; case xparts_edit::role::MATERIAL: return "material"; case xparts_edit::role::CUTS: return "takes away"; default: return "model"; }
         }
 
         // Without a part: the counts and every node. With a part: only what leads into it and what stands on it, which is what
@@ -149,8 +149,8 @@ namespace xgeom_static_editor
         inline std::string Graph(const std::string& Text, const std::string& Part)
         {
             xparts_edit::doc D; D.Parse(Text); const xparts_edit::graph G = xparts_edit::Graph(D);
-            int Roles[4] = {}; for (auto& W : G.m_Wires) ++Roles[int(W.m_Role)];
-            std::string S = std::format("PartsGraph: revision {}; {} nodes, {} wires ({} sizes, {} stands on, {} materials, {} into the model)", D.Revision(), G.m_Nodes.size(), G.m_Wires.size(), Roles[0], Roles[1], Roles[2], Roles[3]);
+            int Roles[5] = {}; for (auto& W : G.m_Wires) if (static_cast<std::size_t>(W.m_Role) < 5) ++Roles[int(W.m_Role)];
+            std::string S = std::format("PartsGraph: revision {}; {} nodes, {} wires ({} sizes, {} stands on, {} materials, {} into the model{})", D.Revision(), G.m_Nodes.size(), G.m_Wires.size(), Roles[0], Roles[1], Roles[2], Roles[3], Roles[4] ? std::format(", {} take away", Roles[4]) : std::string{});
             const auto Unused = G.Unused();
             if (!Unused.empty()) { S += "; leads nowhere (a warning):"; for (auto& U : Unused) S += " " + U; }
             if (Part.empty())
@@ -162,6 +162,7 @@ namespace xgeom_static_editor
             if (!bFound) return "PartsGraph: there is no part called " + Part;
             for (auto& W : G.m_Wires) if (W.m_To == Part && W.m_ToKind == xparts_edit::node_kind::PART) S += std::format("\n  in: {} {} -> {} ({})", KindOf(W.m_FromKind), W.m_From, W.m_Port, RoleOf(W.m_Role));
             for (auto& W : G.m_Wires) if (W.m_From == Part && W.m_FromKind == xparts_edit::node_kind::PART && W.m_Role == xparts_edit::role::STANDS_ON) S += std::format("\n  out: {} stands on it", W.m_To);
+            for (auto& W : G.m_Wires) if (W.m_From == Part && W.m_FromKind == xparts_edit::node_kind::PART && W.m_Role == xparts_edit::role::CUTS) S += std::format("\n  out: it is taken out of {}", W.m_To);
             return S;
         }
 

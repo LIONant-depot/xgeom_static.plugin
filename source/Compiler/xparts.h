@@ -12,7 +12,7 @@
 //   [ Profile : n ]   Name:s R:s Y:s                              the outline of a turned shape, point after point, both 0..1
 //   [ Path : n ]      Name:s Point:sss                            the centre line of a tube, point after point, metres from the part's Pos
 //   [ Part : n ]      Name:s Shape:s Size:sss Pos:sss Rot:sss Mirror:s On:s Material:s
-//   [ Arg : n ]       Part:s Name:s Value:s                       what only some shapes have: sides, top, profile, sweep, path, bend, if
+//   [ Arg : n ]       Part:s Name:s Value:s                       what only some shapes have: sides, top, profile, sweep, path, bend, if; and cuts: the parts this one is taken out of
 //   [ Repeat : n ]    Part:s Count:s Step:sss Turn:s              copies in a row (Step) and / or round the Y axis (Turn degrees each)
 //
 // Use:   xparts::source S;  if( auto E = xparts::Load(S, Path); !E.empty() ) ...
@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cstring>
 #include <cstdint>
+#include <unordered_map>
 
 namespace xparts
 {
@@ -131,6 +132,7 @@ namespace xparts
         float                       m_Volume     = 0;           // m3, of the shape it was made as
         std::vector<corner>         m_Corners;
         std::vector<std::array<std::int32_t, 3>> m_Triangles;
+        std::vector<std::int32_t>   m_TriMaterial;              // empty: every triangle wears m_iMaterial. After a cut: the material of each triangle (the cut faces wear the cutter's)
         box                         m_Box;                      // all of it
         std::vector<box>            m_Pieces;                   // a tube has one a stretch, everything else one (not turned with the part: see m_Boxes)
         std::vector<obox>           m_Boxes;                    // what it touches with: the box round the part, turned with it; a tube has one a stretch
@@ -145,6 +147,7 @@ namespace xparts
         std::vector<std::string>    m_Warnings;     // probably a mistake, and the model is made all the same (a parameter nothing uses)
         std::vector<std::string>    m_Remarks;      // may be meant (a part hidden inside another)
         std::vector<solid>          m_Solids;
+        std::vector<solid>          m_Cutters;      // the parts that take away (Arg cuts), as they stand: not drawn, not bumped into, for an editor to show
         box                         m_Box;
         std::size_t                 m_nTriangles = 0;
     };
@@ -494,6 +497,390 @@ namespace xparts
     }
 
     //----------------------------------------------------------------------------------------------
+    // The cut: a convex solid (the cutter) taken away from a closed one (the target). Both are in the model's space already.
+    // What is left of the target's own faces keeps their material; the new faces, which are the cutter's faces inside the
+    // target seen from the other side, wear the cutter's. No face has a lasting number: the result is made anew every time.
+    // The contract for shapes: xLION_Docs areas/art/plans/shape_contract_2026-12-30.md
+    //----------------------------------------------------------------------------------------------
+    namespace details
+    {
+        inline constexpr float cut_on_v   = 1e-5f;      // nearer a plane than this is on it
+        inline constexpr float cut_weld_v = 3e-5f;      // corners nearer each other than this stand in one place
+        inline constexpr float cut_flat_v = 1e-4f;      // a face of the one this near the plane of a face of the other shares it
+
+        struct plane { vec3 m_N = {}; float m_D = 0; float At( const vec3& P ) const { return Dot( m_N, P ) - m_D; } };
+        using poly = std::vector<corner>;
+
+        inline corner Between( const corner& A, const corner& B, float t )
+        {
+            corner C;
+            C.m_Pos       = Add( A.m_Pos, Mul( Sub( B.m_Pos, A.m_Pos ), t ) );
+            C.m_Normal    = Norm( Add( Mul( A.m_Normal, 1 - t ), Mul( B.m_Normal, t ) ) );
+            C.m_isWrapped = A.m_isWrapped && B.m_isWrapped;
+            C.m_U         = A.m_U + ( B.m_U - A.m_U ) * t;
+            C.m_V         = A.m_V + ( B.m_V - A.m_V ) * t;
+            return C;
+        }
+
+        // A convex polygon in two: Front is what lies on the side the plane's normal points to, Back the rest.
+        // A polygon that only touches the plane goes whole to the side it is on; one that lies in the plane goes to Front, or to
+        // Back when the caller says so.
+        inline void Split( const poly& P, const plane& Pl, poly& Front, poly& Back, bool InPlaneIsBack = false )
+        {
+            Front.clear(); Back.clear();
+            const std::size_t n = P.size();
+            float d[16]; if( n > 16 ) { Front = P; return; }
+            bool anyF = false, anyB = false;
+            for( std::size_t i = 0; i < n; ++i ) { d[i] = Pl.At( P[i].m_Pos ); anyF = anyF || d[i] > cut_on_v; anyB = anyB || d[i] < -cut_on_v; }
+            if( !anyB && !anyF ) { ( InPlaneIsBack ? Back : Front ) = P; return; }
+            if( !anyB ) { Front = P; return; }
+            if( !anyF ) { Back = P; return; }
+            for( std::size_t i = 0; i < n; ++i )
+            {
+                const std::size_t j = ( i + 1 ) % n;
+                if( d[i] >= -cut_on_v ) Front.push_back( P[i] );
+                if( d[i] <=  cut_on_v ) Back.push_back( P[i] );
+                if( ( d[i] > cut_on_v && d[j] < -cut_on_v ) || ( d[i] < -cut_on_v && d[j] > cut_on_v ) )
+                {
+                    const corner C = Between( P[i], P[j], d[i] / ( d[i] - d[j] ) );
+                    Front.push_back( C ); Back.push_back( C );
+                }
+            }
+        }
+
+        inline float Area( const poly& P )
+        {
+            float a = 0;
+            for( std::size_t i = 1; i + 1 < P.size(); ++i ) a += 0.5f * Len( Cross( Sub( P[i].m_Pos, P[0].m_Pos ), Sub( P[i + 1].m_Pos, P[0].m_Pos ) ) );
+            return a;
+        }
+
+        // Places: every position gets the number of the place it stands in; positions nearer than cut_weld_v share one
+        struct places
+        {
+            std::unordered_map<std::uint64_t, std::vector<std::int32_t>> m_Cells;
+            std::vector<vec3>                                            m_At;
+            static constexpr float cell_v = 4 * cut_weld_v;
+            static std::uint64_t Key( std::int64_t x, std::int64_t y, std::int64_t z ) { return ( std::uint64_t( x & 0x1FFFFF ) << 42 ) | ( std::uint64_t( y & 0x1FFFFF ) << 21 ) | std::uint64_t( z & 0x1FFFFF ); }
+            std::int32_t Of( const vec3& P )
+            {
+                const std::int64_t c[3] = { std::int64_t( std::floor( P[0] / cell_v ) ), std::int64_t( std::floor( P[1] / cell_v ) ), std::int64_t( std::floor( P[2] / cell_v ) ) };
+                for( std::int64_t x = -1; x <= 1; ++x ) for( std::int64_t y = -1; y <= 1; ++y ) for( std::int64_t z = -1; z <= 1; ++z )
+                    if( auto It = m_Cells.find( Key( c[0] + x, c[1] + y, c[2] + z ) ); It != m_Cells.end() )
+                        for( auto i : It->second ) { const vec3 D = Sub( m_At[std::size_t( i )], P ); if( Dot( D, D ) <= cut_weld_v * cut_weld_v ) return i; }
+                m_At.push_back( P ); m_Cells[Key( c[0], c[1], c[2] )].push_back( std::int32_t( m_At.size() - 1 ) );
+                return std::int32_t( m_At.size() - 1 );
+            }
+        };
+
+        // How many sides of triangles have no triangle on their other side: 0 for a closed solid
+        inline std::size_t OpenSides( const solid& So )
+        {
+            places Pl; std::vector<std::int32_t> At( So.m_Corners.size() );
+            for( std::size_t i = 0; i < So.m_Corners.size(); ++i ) At[i] = Pl.Of( So.m_Corners[i].m_Pos );
+            std::map<std::pair<std::int32_t, std::int32_t>, int> Sides;
+            for( auto& T : So.m_Triangles ) for( int k = 0; k < 3; ++k )
+            {
+                const auto a = At[std::size_t( T[k] )], b = At[std::size_t( T[( k + 1 ) % 3] )];
+                if( a != b ) ++Sides[{ a, b }];
+            }
+            std::size_t n = 0;
+            for( auto& [S, c] : Sides ) { auto It = Sides.find( { S.second, S.first } ); if( It == Sides.end() || It->second != c ) ++n; }
+            return n;
+        }
+
+        // m3 inside a closed solid
+        inline float MeshVolume( const solid& So )
+        {
+            double v = 0;
+            for( auto& T : So.m_Triangles )
+            {
+                const auto& A = So.m_Corners[std::size_t( T[0] )].m_Pos; const auto& B = So.m_Corners[std::size_t( T[1] )].m_Pos; const auto& C = So.m_Corners[std::size_t( T[2] )].m_Pos;
+                v += double( A[0] ) * ( double( B[1] ) * C[2] - double( B[2] ) * C[1] ) - double( A[1] ) * ( double( B[0] ) * C[2] - double( B[2] ) * C[0] ) + double( A[2] ) * ( double( B[0] ) * C[1] - double( B[1] ) * C[0] );
+            }
+            return float( v / 6.0 );
+        }
+
+        // Is the point inside the closed solid? A ray from it crosses the skin an odd number of times.
+        // A ray that grazes a side of a triangle proves nothing, so another direction is tried.
+        inline bool Inside( const solid& So, const vec3& P )
+        {
+            static constexpr double dirs_v[4][3] = { { 0.573, 0.611, 0.546 }, { -0.431, 0.717, 0.548 }, { 0.659, -0.343, 0.669 }, { -0.277, -0.531, -0.801 } };
+            for( int iDir = 0; iDir < 4; ++iDir )
+            {
+                const double* D = dirs_v[iDir]; int n = 0; bool Grazed = false;
+                for( auto& T : So.m_Triangles )
+                {
+                    const auto& A = So.m_Corners[std::size_t( T[0] )].m_Pos; const auto& B = So.m_Corners[std::size_t( T[1] )].m_Pos; const auto& C = So.m_Corners[std::size_t( T[2] )].m_Pos;
+                    const double e1[3] = { double( B[0] ) - A[0], double( B[1] ) - A[1], double( B[2] ) - A[2] }, e2[3] = { double( C[0] ) - A[0], double( C[1] ) - A[1], double( C[2] ) - A[2] };
+                    const double h[3]  = { D[1] * e2[2] - D[2] * e2[1], D[2] * e2[0] - D[0] * e2[2], D[0] * e2[1] - D[1] * e2[0] };
+                    const double det   = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2];
+                    const double scale = std::sqrt( ( e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2] ) * ( e2[0] * e2[0] + e2[1] * e2[1] + e2[2] * e2[2] ) );
+                    if( std::abs( det ) < 1e-9 * scale ) continue;                                      // the ray runs along the triangle
+                    const double s[3]  = { double( P[0] ) - A[0], double( P[1] ) - A[1], double( P[2] ) - A[2] };
+                    const double u     = ( s[0] * h[0] + s[1] * h[1] + s[2] * h[2] ) / det;
+                    const double q[3]  = { s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0] };
+                    const double v     = ( D[0] * q[0] + D[1] * q[1] + D[2] * q[2] ) / det;
+                    const double t     = ( e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2] ) / det;
+                    if( t <= 0 || u < -1e-7 || v < -1e-7 || u + v > 1 + 1e-7 ) continue;
+                    if( u < 1e-7 || v < 1e-7 || u + v > 1 - 1e-7 ) { Grazed = true; break; }
+                    ++n;
+                }
+                if( !Grazed ) return ( n & 1 ) != 0;
+            }
+            return false;
+        }
+
+        // Do a stretch P..Q and a triangle, both lying in the plane with the normal N, meet? (Nothing keeps them apart along the
+        // directions across the triangle's sides, across the stretch and along it.) Near is counted as meeting.
+        inline bool StretchMeetsTriangle( const vec3& P, const vec3& Q, const vec3& A, const vec3& B, const vec3& C, const vec3& N )
+        {
+            const vec3 Axes[5] = { Cross( N, Sub( B, A ) ), Cross( N, Sub( C, B ) ), Cross( N, Sub( A, C ) ), Cross( N, Sub( Q, P ) ), Sub( Q, P ) };
+            for( auto& X : Axes )
+            {
+                const float l = Len( X ); if( l < 1e-12f ) continue;
+                const float a = Dot( A, X ) / l, b = Dot( B, X ) / l, c = Dot( C, X ) / l, p = Dot( P, X ) / l, q = Dot( Q, X ) / l;
+                if( std::min( p, q ) > std::max( { a, b, c } ) + cut_weld_v || std::max( p, q ) < std::min( { a, b, c } ) - cut_weld_v ) return false;
+            }
+            return true;
+        }
+
+        struct cut_report
+        {
+            bool m_bTookAway = false;       // some of the target is gone
+            bool m_bNewFaces = false;       // the cutter left faces of its own inside the target
+            bool m_bAllGone  = false;       // nothing of the target is left
+        };
+
+        // Takes C (convex, closed) away from T (closed). T's corners, triangles, materials a triangle and box are made anew.
+        inline cut_report Cut( solid& T, const solid& C )
+        {
+            cut_report R;
+            for( int a = 0; a < 3; ++a ) if( T.m_Box.m_Min[a] >= C.m_Box.m_Max[a] || C.m_Box.m_Min[a] >= T.m_Box.m_Max[a] ) return R;
+
+            auto Pos = []( const solid& So, const std::array<std::int32_t, 3>& Tr, int k ) -> const vec3& { return So.m_Corners[std::size_t( Tr[std::size_t( k )] )].m_Pos; };
+            auto PlaneOf = [&]( const solid& So, const std::array<std::int32_t, 3>& Tr ) { plane P; P.m_N = Norm( Cross( Sub( Pos( So, Tr, 1 ), Pos( So, Tr, 0 ) ), Sub( Pos( So, Tr, 2 ), Pos( So, Tr, 0 ) ) ) ); P.m_D = Dot( P.m_N, Pos( So, Tr, 0 ) ); return P; };
+            auto BoxOf = [&]( const solid& So, const std::array<std::int32_t, 3>& Tr ) { box B{ Pos( So, Tr, 0 ), Pos( So, Tr, 0 ) }; B.Add( Pos( So, Tr, 1 ) ); B.Add( Pos( So, Tr, 2 ) ); return B; };
+            auto Apart = []( const box& A, const box& B, float Tol ) { for( int a = 0; a < 3; ++a ) if( A.m_Min[a] > B.m_Max[a] + Tol || B.m_Min[a] > A.m_Max[a] + Tol ) return true; return false; };
+            auto PolyOf = [&]( const solid& So, const std::array<std::int32_t, 3>& Tr ) { return poly{ So.m_Corners[std::size_t( Tr[0] )], So.m_Corners[std::size_t( Tr[1] )], So.m_Corners[std::size_t( Tr[2] )] }; };
+
+            // The cutter as the room behind its planes, each plane once
+            std::vector<plane> Planes;
+            for( auto& Tr : C.m_Triangles )
+            {
+                const plane P = PlaneOf( C, Tr ); bool Have = false;
+                for( auto& Q : Planes ) if( Dot( P.m_N, Q.m_N ) > 1 - 1e-6f && std::abs( P.m_D - Q.m_D ) < 1e-6f ) { Have = true; break; }
+                if( !Have ) Planes.push_back( P );
+            }
+
+            poly Front, Back, In;
+            struct piece { poly m_Poly; std::int32_t m_iMaterial; };
+            std::vector<std::int32_t> Kept;         // triangles of the target that stay as they are
+            std::vector<piece>        Pieces;       // what is new
+
+            // 1. The target's skin outside the cutter. Plane after plane: what is in front of one is outside and stays; what is
+            //    behind all of them is inside the cutter and goes.
+            //    A face of the target that lies in a plane of the cutter: when both face the same way the cutter is flush with it
+            //    from inside, and the face goes where the cutter's face covers it (a window exactly as thick as its wall goes
+            //    right through). When they face each other the two only touch there, and the face stays.
+            std::vector<poly> Outside;
+            for( std::size_t i = 0; i < T.m_Triangles.size(); ++i )
+            {
+                const auto& Tr = T.m_Triangles[i];
+                if( Apart( BoxOf( T, Tr ), C.m_Box, 0 ) ) { Kept.push_back( std::int32_t( i ) ); continue; }
+                In = PolyOf( T, Tr ); Outside.clear();
+                const vec3 Faces = PlaneOf( T, Tr ).m_N;
+                for( auto& Pl : Planes )
+                {
+                    Split( In, Pl, Front, Back, Dot( Faces, Pl.m_N ) > 0 );
+                    if( !Front.empty() ) Outside.push_back( Front );
+                    In = Back; if( In.empty() ) break;
+                }
+                if( In.size() < 3 || Area( In ) < 1e-9f ) { Kept.push_back( std::int32_t( i ) ); continue; }      // nothing of it is inside
+                R.m_bTookAway = true;
+                const std::int32_t iMaterial = T.m_TriMaterial.empty() ? T.m_iMaterial : T.m_TriMaterial[i];
+                for( auto& O : Outside ) if( O.size() >= 3 ) Pieces.push_back( { O, iMaterial } );
+            }
+
+            // 2. The cutter's skin inside the target, seen from the other side. Each of its triangles is cut along every triangle of
+            //    the target that goes through it; a piece is then wholly inside or wholly outside, and its middle says which.
+            std::vector<poly> Frags, Next;
+            for( auto& Tr : C.m_Triangles )
+            {
+                const box Bx = BoxOf( C, Tr );
+                if( Apart( Bx, T.m_Box, 0 ) ) continue;
+                Frags.assign( 1, PolyOf( C, Tr ) );
+                for( auto& Tt : T.m_Triangles )
+                {
+                    if( Apart( BoxOf( T, Tt ), Bx, cut_weld_v ) ) continue;
+                    const plane Pl = PlaneOf( T, Tt );
+                    Next.clear();
+                    for( auto& F : Frags )
+                    {
+                        // where the piece's rim goes through the plane: two places, when it does
+                        vec3 X[2] = {}; int nX = 0; bool anyF = false, anyB = false;
+                        for( std::size_t a = 0; a < F.size(); ++a )
+                        {
+                            const std::size_t b = ( a + 1 ) % F.size(); const float da = Pl.At( F[a].m_Pos ), db = Pl.At( F[b].m_Pos );
+                            anyF = anyF || da > cut_on_v; anyB = anyB || da < -cut_on_v;
+                            vec3 Here = {}; bool Is = false;
+                            if( std::abs( da ) <= cut_on_v ) { Here = F[a].m_Pos; Is = true; }
+                            else if( ( da > cut_on_v && db < -cut_on_v ) || ( da < -cut_on_v && db > cut_on_v ) ) { Here = Add( F[a].m_Pos, Mul( Sub( F[b].m_Pos, F[a].m_Pos ), da / ( da - db ) ) ); Is = true; }
+                            if( !Is ) continue;
+                            if( nX < 2 ) X[nX++] = Here; else if( Len( Sub( Here, X[0] ) ) > Len( Sub( X[1], X[0] ) ) ) X[1] = Here;
+                        }
+                        if( !anyF || !anyB || nX < 2 || !StretchMeetsTriangle( X[0], X[1], Pos( T, Tt, 0 ), Pos( T, Tt, 1 ), Pos( T, Tt, 2 ), Pl.m_N ) ) { Next.push_back( std::move( F ) ); continue; }
+                        Split( F, Pl, Front, Back );
+                        if( Front.size() >= 3 ) Next.push_back( Front );
+                        if( Back.size() >= 3 )  Next.push_back( Back );
+                    }
+                    Frags.swap( Next );
+                }
+                std::size_t nIn = 0; std::vector<char> isIn( Frags.size(), 0 );
+                for( std::size_t f = 0; f < Frags.size(); ++f )
+                {
+                    vec3 Mid = {}; for( auto& Co : Frags[f] ) Mid = Add( Mid, Co.m_Pos ); Mid = Mul( Mid, 1.0f / float( Frags[f].size() ) );
+                    if( Area( Frags[f] ) <= 1e-10f ) continue;
+                    // a piece that lies on the target's own skin is no new face: there the two are flush, or only touch
+                    bool OnSkin = false;
+                    for( auto& Tt : T.m_Triangles )
+                    {
+                        const plane Pl = PlaneOf( T, Tt );
+                        if( std::abs( Pl.At( Mid ) ) > 2 * cut_on_v ) continue;
+                        if( StretchMeetsTriangle( Mid, Mid, Pos( T, Tt, 0 ), Pos( T, Tt, 1 ), Pos( T, Tt, 2 ), Pl.m_N ) ) { OnSkin = true; break; }
+                    }
+                    if( !OnSkin && Inside( T, Mid ) ) { isIn[f] = 1; ++nIn; }
+                }
+                if( nIn == 0 ) continue;
+                R.m_bNewFaces = true;
+                auto Turned = []( poly P ) { std::reverse( P.begin(), P.end() ); for( auto& Co : P ) Co.m_Normal = Mul( Co.m_Normal, -1 ); return P; };
+                if( nIn == Frags.size() ) Pieces.push_back( { Turned( PolyOf( C, Tr ) ), C.m_iMaterial } );       // all of it: the triangle as it was
+                else for( std::size_t f = 0; f < Frags.size(); ++f ) if( isIn[f] ) Pieces.push_back( { Turned( Frags[f] ), C.m_iMaterial } );
+            }
+            if( !R.m_bTookAway && !R.m_bNewFaces ) return R;
+
+            // 3. The new solid: the triangles that stayed, then the pieces as fans
+            std::vector<corner> Corners = T.m_Corners;
+            std::vector<std::array<std::int32_t, 3>> Tris; std::vector<std::int32_t> Mats; std::vector<char> isNew( Corners.size(), 0 );
+            for( auto i : Kept ) { Tris.push_back( T.m_Triangles[std::size_t( i )] ); Mats.push_back( T.m_TriMaterial.empty() ? T.m_iMaterial : T.m_TriMaterial[std::size_t( i )] ); }
+            for( auto& Pc : Pieces )
+            {
+                const auto First = std::int32_t( Corners.size() );
+                for( auto& Co : Pc.m_Poly ) { Corners.push_back( Co ); isNew.push_back( 1 ); }
+                for( std::int32_t k = 1; k + 1 < std::int32_t( Pc.m_Poly.size() ); ++k ) { Tris.push_back( { First, First + k, First + k + 1 } ); Mats.push_back( Pc.m_iMaterial ); }
+            }
+
+            // 4. One place for corners that meet, no triangle without area, and no corner in the middle of a neighbour's side
+            //    (through such a place the background shows as a row of bright points)
+            places Pl; std::vector<std::int32_t> At( Corners.size() );
+            for( std::size_t i = 0; i < Corners.size(); ++i ) At[i] = Pl.Of( Corners[i].m_Pos );
+            std::set<std::int32_t> NewPlaces; for( std::size_t i = 0; i < Corners.size(); ++i ) if( isNew[i] ) NewPlaces.insert( At[i] );
+            // (a cut line runs on to the far side of the triangle it crosses, so a new place can be far from the cutter)
+            std::vector<std::int32_t> Close( NewPlaces.begin(), NewPlaces.end() );
+            box Near{ { 1e30f, 1e30f, 1e30f }, { -1e30f, -1e30f, -1e30f } }; for( auto p : Close ) Near.Add( Pl.m_At[std::size_t( p )] );
+            auto Flat = [&]( std::int32_t a, std::int32_t b, std::int32_t c )
+            {
+                if( At[std::size_t( a )] == At[std::size_t( b )] || At[std::size_t( b )] == At[std::size_t( c )] || At[std::size_t( a )] == At[std::size_t( c )] ) return true;
+                const vec3& A = Pl.m_At[std::size_t( At[std::size_t( a )] )]; const vec3& B = Pl.m_At[std::size_t( At[std::size_t( b )] )]; const vec3& Cc = Pl.m_At[std::size_t( At[std::size_t( c )] )];
+                const float Longest = std::max( { Len( Sub( B, A ) ), Len( Sub( Cc, B ) ), Len( Sub( A, Cc ) ) } );
+                return Len( Cross( Sub( B, A ), Sub( Cc, A ) ) ) < cut_weld_v * Longest;        // lower than a weld is wide
+            };
+            std::vector<std::array<std::int32_t, 3>> Done; std::vector<std::int32_t> DoneMats;
+            std::vector<std::pair<std::array<std::int32_t, 3>, std::int32_t>> Open;
+            for( std::size_t i = 0; i < Tris.size(); ++i ) Open.push_back( { Tris[i], Mats[i] } );
+            while( !Open.empty() )
+            {
+                const auto [Tr, Mat] = Open.back(); Open.pop_back();
+                if( Flat( Tr[0], Tr[1], Tr[2] ) ) continue;
+                box Bx{ Corners[std::size_t( Tr[0] )].m_Pos, Corners[std::size_t( Tr[0] )].m_Pos }; Bx.Add( Corners[std::size_t( Tr[1] )].m_Pos ); Bx.Add( Corners[std::size_t( Tr[2] )].m_Pos );
+                bool Was = false;
+                if( !Apart( Bx, Near, cut_weld_v ) ) for( auto p : Close )
+                {
+                    const vec3& V = Pl.m_At[std::size_t( p )];
+                    bool Out = false; for( int a = 0; a < 3; ++a ) Out = Out || V[a] < Bx.m_Min[a] - cut_weld_v || V[a] > Bx.m_Max[a] + cut_weld_v;
+                    if( Out ) continue;
+                    for( int k = 0; k < 3 && !Was; ++k )
+                    {
+                        const std::int32_t ia = Tr[std::size_t( k )], ib = Tr[std::size_t( ( k + 1 ) % 3 )], ic = Tr[std::size_t( ( k + 2 ) % 3 )];
+                        if( At[std::size_t( ia )] == p || At[std::size_t( ib )] == p ) continue;
+                        const vec3& A = Pl.m_At[std::size_t( At[std::size_t( ia )] )]; const vec3 E = Sub( Pl.m_At[std::size_t( At[std::size_t( ib )] )], A );
+                        const float t = Dot( Sub( V, A ), E ) / Dot( E, E );
+                        if( t <= 0 || t >= 1 || Len( Sub( V, Add( A, Mul( E, t ) ) ) ) > cut_weld_v ) continue;
+                        corner Co = Between( Corners[std::size_t( ia )], Corners[std::size_t( ib )], t ); Co.m_Pos = V;
+                        const auto iNew = std::int32_t( Corners.size() ); Corners.push_back( Co ); At.push_back( p );
+                        Open.push_back( { { ia, iNew, ic }, Mat } ); Open.push_back( { { iNew, ib, ic }, Mat } );
+                        Was = true;
+                    }
+                    if( Was ) break;
+                }
+                if( !Was ) { Done.push_back( Tr ); DoneMats.push_back( Mat ); }
+            }
+
+            // 5. Only the corners that are used, each standing exactly in its place. The triangles of one material stand together
+            //    (the model compiler makes one piece of mesh a material, and takes a solid's triangles in that order).
+            std::vector<std::int32_t> NewIndex( Corners.size(), -1 );
+            T.m_Corners.clear(); T.m_Triangles.clear(); T.m_TriMaterial.clear();
+            bool OneMaterial = true;
+            std::vector<std::size_t> Order( Done.size() ); for( std::size_t i = 0; i < Order.size(); ++i ) Order[i] = i;
+            std::stable_sort( Order.begin(), Order.end(), [&]( std::size_t a, std::size_t b ) { return DoneMats[a] < DoneMats[b]; } );
+            for( std::size_t i : Order )
+            {
+                std::array<std::int32_t, 3> Tr = Done[i];
+                for( auto& c : Tr )
+                {
+                    auto& n = NewIndex[std::size_t( c )];
+                    if( n < 0 ) { n = std::int32_t( T.m_Corners.size() ); corner Co = Corners[std::size_t( c )]; Co.m_Pos = Pl.m_At[std::size_t( At[std::size_t( c )] )]; T.m_Corners.push_back( Co ); }
+                    c = n;
+                }
+                T.m_Triangles.push_back( Tr ); T.m_TriMaterial.push_back( DoneMats[i] ); OneMaterial = OneMaterial && DoneMats[i] == T.m_iMaterial;
+            }
+            if( OneMaterial ) T.m_TriMaterial.clear();
+            if( T.m_Triangles.empty() ) { R.m_bAllGone = true; return R; }
+            T.m_Box = { T.m_Corners[0].m_Pos, T.m_Corners[0].m_Pos };
+            for( auto& Co : T.m_Corners ) T.m_Box.Add( Co.m_Pos );
+            return R;
+        }
+
+        // For collision and touching: the target's boxes without the room the cutter takes, seen as a box in each target box's own
+        // directions (a round or turned cutter leaves a square opening a little larger than the hole: a ball that fits the hole passes).
+        inline void CutBoxes( solid& T, const solid& C )
+        {
+            std::vector<obox> Out;
+            for( auto& B : T.m_Boxes )
+            {
+                vec3 Lo = { 1e30f, 1e30f, 1e30f }, Hi = { -1e30f, -1e30f, -1e30f };
+                for( auto& Co : C.m_Corners ) { const vec3 d = Sub( Co.m_Pos, B.m_C ); for( int a = 0; a < 3; ++a ) { const float v = Dot( d, B.m_Axis[std::size_t( a )] ); Lo[a] = std::min( Lo[a], v ); Hi[a] = std::max( Hi[a], v ); } }
+                bool Meets = true;
+                for( int a = 0; a < 3; ++a ) { Lo[a] = std::max( Lo[a], -B.m_Half[a] ); Hi[a] = std::min( Hi[a], B.m_Half[a] ); Meets = Meets && Hi[a] - Lo[a] > touch_tolerance_v; }
+                if( !Meets ) { Out.push_back( B ); continue; }
+                // slabs: beside the opening along the first direction, then above and below it, then before and behind it
+                vec3 From = Mul( B.m_Half, -1 ), To = B.m_Half;
+                for( int a = 0; a < 3; ++a )
+                {
+                    for( int Side = 0; Side < 2; ++Side )
+                    {
+                        vec3 F = From, t = To;
+                        if( Side == 0 ) t[a] = Lo[a]; else F[a] = Hi[a];
+                        if( t[a] - F[a] <= touch_tolerance_v ) continue;
+                        obox P = B; P.m_Half = Mul( Sub( t, F ), 0.5f );
+                        for( int k = 0; k < 3; ++k ) P.m_C = Add( P.m_C, Mul( B.m_Axis[std::size_t( k )], 0.5f * ( F[k] + t[k] ) ) );
+                        Out.push_back( P );
+                    }
+                    From[a] = Lo[a]; To[a] = Hi[a];
+                }
+            }
+            T.m_Boxes = std::move( Out );
+            T.m_Pieces.clear();
+            for( auto& B : T.m_Boxes )
+            {
+                box Bx{ B.m_C, B.m_C };
+                for( int k = 0; k < 8; ++k ) { vec3 P = B.m_C; for( int a = 0; a < 3; ++a ) P = Add( P, Mul( B.m_Axis[std::size_t( a )], ( ( k >> a ) & 1 ? 1.0f : -1.0f ) * B.m_Half[a] ) ); Bx.Add( P ); }
+                T.m_Pieces.push_back( Bx );
+            }
+        }
+    }
+
+    //----------------------------------------------------------------------------------------------
     // Evaluate: the parameters (with a slider's values over them), every part's shape and copies, the checks
     //----------------------------------------------------------------------------------------------
     inline model Evaluate( const source& S, const std::map<std::string, float>& Sliders = {} )
@@ -545,7 +932,7 @@ namespace xparts
             for( auto& P : S.m_Profiles ) { Names( P.m_R ); Names( P.m_Y ); }
             for( auto& P : S.m_Paths )    Names3( P.m_Point );
             for( auto& P : S.m_Parts )    { Names3( P.m_Size ); Names3( P.m_Pos ); Names3( P.m_Rot ); }
-            for( auto& A : S.m_Args )     Names( A.m_Value );
+            for( auto& A : S.m_Args )     if( A.m_Name != "cuts" ) Names( A.m_Value );
             for( auto& R : S.m_Repeats )  { Names( R.m_Count ); Names3( R.m_Step ); Names( R.m_Turn ); }
             for( auto& H : S.m_Hinges )   { Names3( H.m_At ); Names( H.m_Angle ); Names( H.m_Min ); Names( H.m_Max ); }
             for( auto& G : S.m_Groups )   { Names3( G.m_Pos ); Names( G.m_Count ); Names3( G.m_Step ); Names( G.m_Turn ); }
@@ -667,9 +1054,9 @@ namespace xparts
             {
                 for( auto& [Name, Value] : Args )
                 {
-                    bool Found = Name == "if" || Name == "collide";
+                    bool Found = Name == "if" || Name == "collide" || Name == "cuts";
                     for( auto p : Names ) Found = Found || Name == p;
-                    if( !Found ) { std::string L = "if, collide"; for( auto p : Names ) { L += ", "; L += p; } Bad( std::format( "{}: a {} has no Arg '{}' (it has: {})", Where, P.m_Shape, Name, L ) ); Ok = false; }
+                    if( !Found ) { std::string L = "if, collide, cuts"; for( auto p : Names ) { L += ", "; L += p; } Bad( std::format( "{}: a {} has no Arg '{}' (it has: {})", Where, P.m_Shape, Name, L ) ); Ok = false; }
                 }
             };
             auto ArgNumber = [&]( const char* pName, float Default, float Lo, float Hi ) -> float
@@ -822,6 +1209,11 @@ namespace xparts
             }
             else { Bad( std::format( "{}: shape '{}' is not known (box, wedge, cyl, sphere, ring, lathe, tube)", Where, P.m_Shape ) ); Ok = false; }
 
+            // A part with the Arg cuts takes away: it is not in the model, its shape is taken out of the parts the Arg names
+            const bool isCutter = Args.count( "cuts" ) != 0;
+            if( isCutter && Ok && P.m_Shape != "box" && P.m_Shape != "cyl" && P.m_Shape != "wedge" && P.m_Shape != "sphere" ) { Bad( std::format( "{}: a {} cannot take away (Arg cuts); a box, a wedge, a cyl and a sphere can", Where, P.m_Shape ) ); Ok = false; }
+            if( isCutter && !Words( P.m_On ).empty() ) { Bad( std::format( "{}: it takes away (Arg cuts), so it stands on nothing; its On must be \"-\"", Where ) ); Ok = false; }
+
             int iMaterial = -1;
             for( std::size_t i = 0; i < S.m_Materials.size(); ++i ) if( S.m_Materials[i].m_Name == P.m_Material ) iMaterial = int(i);
             if( iMaterial < 0 ) { Bad( std::format( "{}: material '{}' is not in the Material record", Where, P.m_Material ) ); Ok = false; }
@@ -935,12 +1327,53 @@ namespace xparts
                     const vec3 Along = Norm( Sub( B, A ) ); const vec3 Side = Norm( Cross( Along, std::abs( Along[1] ) < 0.9f ? vec3{ 0, 1, 0 } : vec3{ 1, 0, 0 } ) );
                     So.m_Boxes.push_back( { Mul( Add( A, B ), 0.5f ), { Along, Side, Cross( Along, Side ) }, { Len( Sub( B, A ) ) * 0.5f + r, r, r } } );
                 }
+                if( isCutter ) { M.m_Cutters.push_back( std::move( So ) ); continue; }
                 ByPart[P.m_Name].push_back( int(M.m_Solids.size()) );
                 M.m_Solids.push_back( std::move( So ) );
             }
         }
         if( S.m_Parts.empty() ) Bad( "the model has no parts" );
-        else if( M.m_Solids.empty() && M.m_Errors.empty() ) Bad( "every part is switched off, so the model is empty" );
+        else if( M.m_Solids.empty() && M.m_Errors.empty() ) Bad( M.m_Cutters.empty() ? "every part is switched off, so the model is empty" : "every part that is there takes away (Arg cuts), so the model is empty" );
+
+        // The cuts. Every copy of a cutter is taken out of every copy of each part its Arg cuts names, in the order of the file.
+        if( M.m_Errors.empty() && !M.m_Cutters.empty() )
+        {
+            std::set<std::string> CutterNames; for( auto& C : M.m_Cutters ) CutterNames.insert( S.m_Parts[std::size_t( C.m_iPart )].m_Name );
+            for( auto& A : S.m_Args ) if( A.m_Name == "cuts" ) CutterNames.insert( A.m_Part );     // also one that is switched off
+            std::set<int> Looked;       // the targets already known to be closed
+            for( std::size_t iPart = 0; iPart < S.m_Parts.size(); ++iPart )
+            {
+                const auto& P = S.m_Parts[iPart];
+                std::vector<const solid*> Mine; for( auto& C : M.m_Cutters ) if( C.m_iPart == int( iPart ) ) Mine.push_back( &C );
+                if( Mine.empty() ) continue;
+                const std::string Where = std::format( "part '{}'", P.m_Name );
+                std::string List; for( auto& A : S.m_Args ) if( A.m_Part == P.m_Name && A.m_Name == "cuts" ) List = A.m_Value;
+                const auto Targets = Words( List );
+                if( Targets.empty() ) { Bad( std::format( "{}: Arg cuts names no part; it is the list of the parts this one is taken out of", Where ) ); continue; }
+                for( auto& Name : Targets )
+                {
+                    if( Name == P.m_Name ) { Bad( std::format( "{}: Arg cuts names the part itself", Where ) ); continue; }
+                    if( !PartIndex.count( Name ) ) { Bad( std::format( "{}: Arg cuts names '{}', which is not a part", Where, Name ) ); continue; }
+                    if( CutterNames.count( Name ) ) { Bad( std::format( "{}: Arg cuts names '{}', which takes away itself; a cut is made in a part that is there", Where, Name ) ); continue; }
+                    bool Any = false, Stop = false;
+                    for( int iSolid : ByPart[Name] )
+                    {
+                        if( Stop ) break;
+                        solid& T = M.m_Solids[std::size_t( iSolid )];
+                        if( T.m_iHinge != Mine[0]->m_iHinge ) { Bad( std::format( "{} cuts '{}', and only one of the two hangs on a hinge (or each on another): the hole would stay behind when the part turns. Name both in the same Hinge", Where, Name ) ); Stop = true; break; }
+                        if( Looked.insert( iSolid ).second && OpenSides( T ) != 0 ) { Bad( std::format( "part '{}' is not a closed shape (a lathe that is open, or turned less than all the way round), so nothing can be cut out of it", T.m_Name ) ); Stop = true; break; }
+                        for( auto pC : Mine )
+                        {
+                            const cut_report R = Cut( T, *pC );
+                            if( R.m_bAllGone ) { Bad( std::format( "{} takes all of '{}' away: nothing of it is left", Where, T.m_Name ) ); Stop = true; break; }
+                            if( R.m_bTookAway ) { Any = true; if( T.m_Round != 3 ) { CutBoxes( T, *pC ); T.m_Round = 0; } T.m_Volume = MeshVolume( T ); }
+                            else if( R.m_bNewFaces ) { Any = true; M.m_Remarks.push_back( std::format( "{} makes a hollow inside '{}' that nobody can see", Where, T.m_Name ) ); }
+                        }
+                    }
+                    if( !Any && !Stop && !ByPart[Name].empty() ) M.m_Warnings.push_back( std::format( "{} takes nothing away from '{}': the two do not reach into each other", Where, Name ) );
+                }
+            }
+        }
         if( !M.m_Errors.empty() ) return M;
 
         M.m_Box = M.m_Solids[0].m_Box;
@@ -964,6 +1397,7 @@ namespace xparts
                 std::string Name = W; int Mode = 0;
                 if( W.rfind( "all:", 0 ) == 0 )  { Name = W.substr( 4 ); Mode = 1; }
                 if( W.rfind( "same:", 0 ) == 0 ) { Name = W.substr( 5 ); Mode = 2; }
+                if( std::any_of( M.m_Cutters.begin(), M.m_Cutters.end(), [&]( auto& C ){ return S.m_Parts[std::size_t( C.m_iPart )].m_Name == Name; } ) ) { Bad( std::format( "part '{}': On names '{}', which takes away (Arg cuts): nothing can stand on it", So.m_Name, Name ) ); continue; }
                 auto It = ByPart.find( Name );
                 if( It == ByPart.end() && Mode == 0 )
                 {
@@ -1256,7 +1690,12 @@ namespace xparts
         if( iPart >= S.m_Parts.size() ) return Out;
         const auto& P = S.m_Parts[iPart];
         for( auto* p3 : { &P.m_Size, &P.m_Pos, &P.m_Rot } ) for( auto& F : *p3 ) Take( F );
-        for( auto& A : S.m_Args )    if( A.m_Part == P.m_Name ) Take( A.m_Value );
+        for( auto& A : S.m_Args )    if( A.m_Part == P.m_Name && A.m_Name != "cuts" ) Take( A.m_Value );
+        for( auto& A : S.m_Args )    if( A.m_Name == "cuts" && A.m_Part != P.m_Name )     // a part that is cut is reached by what moves and sizes its cutter
+        {
+            bool In = false; for( auto& W : details::Words( A.m_Value ) ) In |= W == P.m_Name;
+            if( In ) for( auto& C : S.m_Parts ) if( C.m_Name == A.m_Part ) for( auto* p3 : { &C.m_Size, &C.m_Pos, &C.m_Rot } ) for( auto& F : *p3 ) Take( F );
+        }
         for( auto& R : S.m_Repeats ) if( R.m_Part == P.m_Name ) { Take( R.m_Count ); for( auto& F : R.m_Step ) Take( F ); Take( R.m_Turn ); }
         for( auto& H : S.m_Hinges )
         {
@@ -1432,9 +1871,8 @@ namespace xparts
             // triangles of two sides share becomes two vertices.
             // On a round side the texture goes round it instead (side 3): no smear and one seam, where the turn began.
             // All of it divided by the material's Size, the metres one repeat covers.
-            const float PerMetre = 1.0f / S.m_Materials[std::size_t( So.m_iMaterial )].m_Size;
             std::vector<std::array<std::int32_t, 4>> Made( So.m_Corners.size(), std::array<std::int32_t, 4>{ -1, -1, -1, -1 } );
-            auto Vertex = [&]( int iCorner, int Side ) -> std::int32_t
+            auto Vertex = [&]( int iCorner, int Side, float PerMetre ) -> std::int32_t
             {
                 auto& Slot = Made[std::size_t( iCorner )][std::size_t( Side )];
                 if( Slot >= 0 ) return Slot;
@@ -1451,17 +1889,21 @@ namespace xparts
                 G.m_Vertex.push_back( Vx );
                 return Slot;
             };
-            for( auto& T : So.m_Triangles )
+            for( std::size_t iTri = 0; iTri < So.m_Triangles.size(); ++iTri )
             {
+                const auto& T = So.m_Triangles[iTri];
+                // (after a cut a solid wears two materials; a corner belongs to triangles of one of them only, so its vertex is made once)
+                const std::int32_t iMaterial = So.m_TriMaterial.empty() ? So.m_iMaterial : So.m_TriMaterial[iTri];
+                const float PerMetre = 1.0f / S.m_Materials[std::size_t( iMaterial )].m_Size;
                 geom::facet F;
                 std::memset( static_cast<void*>(&F), 0, sizeof(F) );
-                F.m_iMesh = int(iSolid); F.m_nVertices = 3; F.m_iMaterialInstance = So.m_iMaterial;
+                F.m_iMesh = int(iSolid); F.m_nVertices = 3; F.m_iMaterialInstance = iMaterial;
                 const auto& A = So.m_Corners[T[0]].m_Pos;
                 const auto  N = details::Norm( details::Cross( details::Sub( So.m_Corners[T[1]].m_Pos, A ), details::Sub( So.m_Corners[T[2]].m_Pos, A ) ) );
                 const float ax = std::abs( N[0] ), ay = std::abs( N[1] ), az = std::abs( N[2] );
                 const bool  Round = So.m_Corners[T[0]].m_isWrapped && So.m_Corners[T[1]].m_isWrapped && So.m_Corners[T[2]].m_isWrapped;
                 const int   Side = Round ? 3 : ( ay >= ax && ay >= az ) ? 1 : ( ax >= az ? 0 : 2 );
-                for( int k = 0; k < 3; ++k ) F.m_iVertex[k] = Vertex( int( T[k] ), Side );
+                for( int k = 0; k < 3; ++k ) F.m_iVertex[k] = Vertex( int( T[k] ), Side, PerMetre );
                 F.m_Plane.m_Normal = xmath::fvec3( N[0], N[1], N[2] );
                 F.m_Plane.m_D      = -details::Dot( N, A );
                 G.m_Facet.push_back( F );

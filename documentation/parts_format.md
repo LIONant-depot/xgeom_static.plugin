@@ -104,6 +104,48 @@ Turn turn the whole path with the part.
 each stretch of its outline; tube 2 x sides for each stretch (a rounded corner is six) plus 2 x sides for the ends. The checker
 prints the total.
 
+## Taking a shape out of another: a window, a doorway, a slot
+
+A part with the Arg `cuts` is not drawn. It is taken out of the parts its `Value` names:
+
+```
+[ Part : 2 ]
+{ Name:s   Shape:s  Size:sss                 Pos:sss                          Rot:sss      Mirror:s  On:s     Material:s }
+  "wall"   "box"    "length" "height" "thick"  "0" "height/2" "0"               "0" "0" "0"  "-"       "floor"  "plaster"
+  "window" "box"    "win_w" "win_h" "thick"    "win_x" "win_low + win_h/2" "0"  "0" "0" "0"  "-"       "-"      "brick"
+
+[ Arg : 1 ]
+{ Part:s    Name:s  Value:s }
+  "window"  "cuts"  "wall"
+```
+
+- **What can cut:** a `box`, a `wedge`, a `cyl` or a `sphere`. An L-shaped opening is two of them.
+- **What can be cut:** any part that is closed. A `lathe` whose outline does not end on the axis is open and is refused.
+- **Several:** write several names in `Value`, separated by spaces. A cutter with `Mirror` or a `Repeat` is taken out once
+  for each of its copies, and out of every copy of the named part: a row of windows is one line and a Repeat.
+- **The faces of the opening wear the cutter's `Material`**; the rest of the part keeps its own. So the wall above is
+  plaster and the inside of the window is brick.
+- **The opening is real for a player too**: the collision is worked out from the same cut, and a ball goes through.
+- **The cutter is not part of the model.** It stands on nothing (its `On` is `"-"`), nothing stands on it, and it does not
+  count for the size promised in `Parts`. Place it with `Pos`, `Rot`, `Size` and formulas like any part; the opening
+  follows the sliders. With `if`, a parameter switches the opening on and off.
+- **A cutter exactly as thick as the wall goes right through.** One that ends inside makes a niche. You need not make it
+  stick out.
+- A cutter and the part it cuts hang on the same hinge, or both on none: the keyhole goes with the door.
+- The triangles of the result count for the budget. A box-shaped window costs about 60.
+
+What the checker says:
+
+| Message | What to do |
+|---|---|
+| "takes nothing away from 'wall': the two do not reach into each other" | The cutter misses the part or only touches it. Check its `Pos` and `Size` |
+| "makes a hollow inside 'wall' that nobody can see" | The cutter is wholly inside. Make it reach a face, or take it away |
+| "takes all of 'wall' away: nothing of it is left" | The cutter covers the whole part |
+| "a ring cannot take away (Arg cuts); a box, a wedge, a cyl and a sphere can" | Use one of the four |
+
+Not there yet: a tube that is cut keeps its collision uncut, and a round cutter leaves a square opening in the collision,
+a little larger than the round one seen.
+
 ## Repeats
 
 A line in `Repeat` replaces a part by `Count` copies. Copy number i (0, 1, 2, ...) is moved by i times `Step`, and then
@@ -194,8 +236,8 @@ their own that turns with them. The checker prints them when asked (`--colliders
 5. The whole measures what the `Parts` record promises, within 5 mm, and has no more triangles than its budget.
 
 Touching is judged on the box the part was made in, turned and placed with the part (not the upright box the list prints, which is only for reading where things are), with 1 mm of tolerance (a tube: one box for each straight
-stretch). So a leaning board must really reach its neighbour. Parts may overlap one another; there is no cutting one shape out of
-another. Two parts 2 mm apart do not touch. The box is still larger than a part that is round, so a round part can pass while
+stretch). So a leaning board must really reach its neighbour. Parts may overlap one another; nothing is cut where two parts overlap
+(to cut, see the Arg `cuts`). Two parts 2 mm apart do not touch. The box is still larger than a part that is round, so a round part can pass while
 it visibly misses its neighbour by a little: work its numbers out, do not rely on the check alone. The checker's list shows each part's box and, after `from` ... `to`, where the middle of its underside and the middle of its top (as you made it, before turning) have ended up; for a tube, its first and its last path point. Read them to see which way a part leans and where an end really is.
 
 When the file is GOOD the checker lists every part with the box it fills (x, y, z from - to), so you can see where things ended up.

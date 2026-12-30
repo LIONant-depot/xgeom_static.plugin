@@ -455,12 +455,13 @@ namespace xgeom_static_editor
             DL.PushClipRect(Min, ImVec2(Min.x + Size.x, Min.y + Size.y), true);
             // Without the draw list's smoothed edges: a see-through fill smoothed on each triangle shows a line where two of them meet
             const auto Flags = DL.Flags; DL.Flags &= ~ImDrawListFlags_AntiAliasedFill;
-            for (auto& S : Now.m_Solids)
+            // (a part that takes away is in no picture: picked in the graph or the text, or named by a message, it is shown as the shape it takes)
+            for (auto* pList : { &Now.m_Solids, &Now.m_Cutters }) for (auto& S : *pList)
             {
                 const bool bWrong = Wrong.count(S.m_Name) || (static_cast<std::size_t>(S.m_iPart) < m_Source.m_Parts.size() && Wrong.count(m_Source.m_Parts[S.m_iPart].m_Name));
                 const bool bNoted = !bWrong && (Noted.count(S.m_Name) || (static_cast<std::size_t>(S.m_iPart) < m_Source.m_Parts.size() && Noted.count(m_Source.m_Parts[S.m_iPart].m_Name)));
                 if (!bWrong && !bNoted && S.m_iPart != iPart) continue;
-                const ImU32 Color = bWrong ? IM_COL32(255, 45, 30, 150) : S.m_iPart == iPart ? IM_COL32(255, 205, 60, 90) : IM_COL32(255, 150, 40, 110);
+                const ImU32 Color = bWrong ? IM_COL32(255, 45, 30, 150) : S.m_iPart == iPart ? (pList == &Now.m_Cutters ? IM_COL32(90, 190, 255, 70) : IM_COL32(255, 205, 60, 90)) : IM_COL32(255, 150, 40, 110);
                 for (auto& T : S.m_Triangles)
                     if (parts_raster::tri Out{}; OnPicture(S, T, W2C, Eye, L2W, Size, Out))
                         DL.AddTriangleFilled(ImVec2(Min.x + Out.m_X[0], Min.y + Out.m_Y[0]), ImVec2(Min.x + Out.m_X[1], Min.y + Out.m_Y[1]), ImVec2(Min.x + Out.m_X[2], Min.y + Out.m_Y[2]), Color);
@@ -495,12 +496,18 @@ namespace xgeom_static_editor
                 const float ToCell = 1.0f / static_cast<float>(Pic.m_Cell);
                 for (auto& S : m_Live.m_Solids)
                 {
-                    const std::size_t iMat = static_cast<std::size_t>(std::max(0, S.m_iMaterial));
-                    float Base[3] = { Tint[iMat % 6][0], Tint[iMat % 6][1], Tint[iMat % 6][2] };
-                    if (iMat < m_Source.m_Materials.size())
-                        for (auto& F : m_Source.m_Finishes) if (F.m_Material == m_Source.m_Materials[iMat].m_Name) { Base[0] = F.m_R; Base[1] = F.m_G; Base[2] = F.m_B; }
-                    for (auto& T : S.m_Triangles)
+                    // (after a cut a solid wears two materials: its own, and on the faces of the opening the cutter's)
+                    std::int32_t iBaseOf = -1; float Base[3] = {};
+                    for (std::size_t iTri = 0; iTri < S.m_Triangles.size(); ++iTri)
                     {
+                        const auto& T = S.m_Triangles[iTri];
+                        if (const std::int32_t iNow = std::max(0, S.m_TriMaterial.empty() ? S.m_iMaterial : S.m_TriMaterial[iTri]); iNow != iBaseOf)
+                        {
+                            iBaseOf = iNow; const std::size_t iMat = static_cast<std::size_t>(iNow);
+                            Base[0] = Tint[iMat % 6][0]; Base[1] = Tint[iMat % 6][1]; Base[2] = Tint[iMat % 6][2];
+                            if (iMat < m_Source.m_Materials.size())
+                                for (auto& F : m_Source.m_Finishes) if (F.m_Material == m_Source.m_Materials[iMat].m_Name) { Base[0] = F.m_R; Base[1] = F.m_G; Base[2] = F.m_B; }
+                        }
                         xmath::fvec3 W[3]; xmath::fvec4 C[3]; bool bBehind = false;
                         for (int i = 0; i < 3; ++i)
                         {

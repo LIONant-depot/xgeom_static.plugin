@@ -242,6 +242,13 @@ namespace xparts_edit
                                                 , {"Profile","R"}, {"Profile","Y"}, {"Path","Point"} };
         inline constexpr where s_PartNames[] = { {"Part","Name"}, {"Part","On"}, {"Arg","Part"}, {"Repeat","Part"} };
         inline constexpr where s_PartLists[] = { {"Hinge","Parts"}, {"Group","Parts"} };             // several names in one cell, spaces between
+        // One more list of parts stands in the Arg record: the Value of a line whose Name is "cuts" (the parts a cutter is taken
+        // out of). Every other Arg's Value is a formula. The two are told apart by the line, not by the column.
+        inline bool isCuts( const doc& D, const row& W ) noexcept
+        {
+            const record* pA = D.Record( "Arg" ); const column* pN = pA ? doc::Column( *pA, "Name" ) : nullptr;
+            return pN && D.Value( W, pN->m_First ) == "cuts";
+        }
 
         // The part named in a cell: "all:leg" names leg.
         inline std::string_view PartIn( std::string_view V ) noexcept { return V.substr( 0, 4 ) == "all:" ? V.substr( 4 ) : V; }
@@ -303,6 +310,7 @@ namespace xparts_edit
         if( bPart ?  Declared( {"Part"}, New ) :  Declared( {"Param","Value"}, New ) ) return details::Fail( std::string( bPart ? "a part called " : "an input called " ) + std::string(New) + " is there already" );
 
         doc Work = D; std::set<std::size_t> Changed;
+        const row* pNow = nullptr;          // the row of the cell an edit is looking at
         auto Each = [&]( std::string_view Record, std::string_view Column, auto&& Fn )
         {
             // Cells are replaced from the last to the first of a line, so that the places of the earlier ones stay true.
@@ -313,7 +321,7 @@ namespace xparts_edit
                 {
                     if( i >= int(W.m_Cells.size()) ) continue;
                     const std::string_view Raw = Work.Raw( W, i ); const bool bQuoted = Raw.substr( 0, 1 ) == "\"";
-                    std::string NewValue;
+                    std::string NewValue; pNow = &W;
                     if( !Fn( doc::Unquoted( Raw ), NewValue ) ) continue;
                     const std::size_t Line = W.m_Line; const cell C = W.m_Cells[i];
                     Work.m_Lines[Line].replace( C.m_Begin, C.m_End - C.m_Begin, bQuoted ? "\"" + NewValue + "\"" : NewValue );
@@ -340,6 +348,12 @@ namespace xparts_edit
                 });
                 Work.Index();
             }
+            Each( "Arg", "Value", [&]( std::string_view V, std::string& Out )       // the parts a cutter is taken out of
+            {
+                if( !details::isCuts( Work, *pNow ) ) return false;
+                bool b = false; Out = details::ReplaceWord( V, Old, New, b ); return b;
+            });
+            Work.Index();
         }
         else
         {
@@ -352,6 +366,7 @@ namespace xparts_edit
             {
                 Each( W.m_pRecord, W.m_pColumn, [&]( std::string_view V, std::string& Out )
                 {
+                    if( std::string_view( W.m_pRecord ) == "Arg" && details::isCuts( Work, *pNow ) ) return false;     // names of parts, not a formula
                     bool b = false; Out = details::ReplaceWord( V, Old, New, b ); return b;
                 });
                 Work.Index();
@@ -389,7 +404,8 @@ namespace xparts_edit
     }
 
     //--------------------------------------------------------------------------------------------------------------------
-    // DELETE A PART: its line, the lines of Arg and Repeat that are about it, and its name in the lists of a Hinge or Group.
+    // DELETE A PART: its line, the lines of Arg and Repeat that are about it, and its name in the lists of a Hinge or Group
+// and in the list of a part that is cut out of it (Arg cuts; refused while it is the only part on that list).
     // Refused while another part stands on it (that part would hang in the air), and while it is the only part of a hinge or
     // a group (which would then turn or repeat nothing): what was meant there is the person's choice.
     //--------------------------------------------------------------------------------------------------------------------
@@ -424,6 +440,21 @@ namespace xparts_edit
                 Lists.push_back( { W.m_Line, W.m_Cells[pC->m_First], "\"" + Kept + "\"" } );
             }
         }
+        if( const record* pA = D.Record( "Arg" ) ) if( const column* pV = doc::Column( *pA, "Value" ) )
+            for( auto& W : pA->m_Rows )
+            {
+                if( !details::isCuts( D, W ) || D.Value( W, 0 ) == Name ) continue;      // (a cutter's own lines go with it, below)
+                const std::string_view V = D.Value( W, pV->m_First ); std::string Kept; bool bFound = false;
+                for( auto [b, e] : details::Words( V ) )
+                {
+                    if( V.substr( b, e - b ) == Name ) { bFound = true; continue; }
+                    if( !Kept.empty() ) Kept += ' ';
+                    Kept.append( V.substr( b, e - b ) );
+                }
+                if( !bFound ) continue;
+                if( Kept.empty() ) return details::Fail( std::string(Name) + " is the only part that " + std::string( D.Value( W, 0 ) ) + " is cut out of; take " + std::string( D.Value( W, 0 ) ) + " away first" );
+                Lists.push_back( { W.m_Line, W.m_Cells[pV->m_First], "\"" + Kept + "\"" } );
+            }
         for( auto& L : Lists ) D.Put( L.m_Line, L.m_Cell, L.m_New );
         Lines.push_back( pW->m_Line ); Counts.push_back( { pR->m_Header, pR->m_Rows.size() - 1 } );
         for( auto* N : { "Arg", "Repeat" } )
@@ -449,7 +480,7 @@ namespace xparts_edit
     // a size is not a material, and what a part stands on is not a shape it uses.
     //--------------------------------------------------------------------------------------------------------------------
     enum class node_kind : std::uint8_t { PARAM, VALUE, MATERIAL, PART, MODEL };
-    enum class role      : std::uint8_t { FORMULA, STANDS_ON, MATERIAL, OUTPUT };
+    enum class role      : std::uint8_t { FORMULA, STANDS_ON, MATERIAL, OUTPUT, CUTS };      // CUTS: from a part that takes away to a part it is taken out of
 
     struct node { node_kind m_Kind; std::string m_Name; std::size_t m_Line = 0; };            // m_Line from 1; 0 for the model
     struct wire { std::string m_From; node_kind m_FromKind; std::string m_To; node_kind m_ToKind; role m_Role; std::string m_Port; };
@@ -521,11 +552,23 @@ namespace xparts_edit
                 }
             }
         }
+        // A part that takes away (Arg cuts) is no part of the model: its wire goes to each part it is taken out of, and that part's
+        // wire goes on into the model. What is drawn is what leads into the model.
+        std::set<std::string, std::less<>> Cutters;
         if( auto* pR = D.Record( "Arg" ) ) if( auto* pC = doc::Column( *pR, "Value" ) )
-            for( auto& W : pR->m_Rows ) Formula( D.Value( W, pC->m_First ), std::string( D.Value( W, 0 ) ), node_kind::PART, "Arg." + std::string( D.Value( W, 1 ) ) );
+            for( auto& W : pR->m_Rows )
+            {
+                if( !details::isCuts( D, W ) ) { Formula( D.Value( W, pC->m_First ), std::string( D.Value( W, 0 ) ), node_kind::PART, "Arg." + std::string( D.Value( W, 1 ) ) ); continue; }
+                const std::string Cutter( D.Value( W, 0 ) ); const std::string_view V = D.Value( W, pC->m_First ); Cutters.insert( Cutter );
+                for( auto [b, e] : details::Words( V ) )
+                {
+                    const std::string To( V.substr( b, e - b ) );
+                    for( auto& P : Parts ) if( P == To ) { G.m_Wires.push_back( { Cutter, node_kind::PART, To, node_kind::PART, role::CUTS, "cuts" } ); break; }
+                }
+            }
 
         G.m_Nodes.push_back( { node_kind::MODEL, "model", 0 } );
-        for( auto& P : Parts ) G.m_Wires.push_back( { P, node_kind::PART, "model", node_kind::MODEL, role::OUTPUT, "part" } );
+        for( auto& P : Parts ) if( !Cutters.count( P ) ) G.m_Wires.push_back( { P, node_kind::PART, "model", node_kind::MODEL, role::OUTPUT, "part" } );
         return G;
     }
 

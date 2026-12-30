@@ -72,7 +72,7 @@ namespace xgeom_static_editor::graph_tab
                 {
                     if (Done.count(N)) continue;
                     bool bReady = true;
-                    for (auto& W : G.m_Wires) if (W.m_To == N && W.m_ToKind == K && W.m_FromKind == K && W.m_Role == R && W.m_From != N && !Done.count(W.m_From)) { bReady = false; break; }
+                    for (auto& W : G.m_Wires) if (W.m_To == N && W.m_ToKind == K && W.m_FromKind == K && (W.m_Role == R || W.m_Role == pe::role::CUTS) && W.m_From != N && !Done.count(W.m_From)) { bReady = false; break; }
                     if (bReady || Pass == Names.size()) { Out.push_back(N); Done.insert(N); }
                 }
             return Out;
@@ -91,7 +91,14 @@ namespace xgeom_static_editor::graph_tab
             for (auto& N : G.m_Nodes) if (N.m_Kind == pe::node_kind::MATERIAL) Add(N.m_Kind, N.m_Name, {}, { "" });
         }
         const std::vector<std::string> PartIn = bAll ? std::vector<std::string>{ "stands on", "size", "place", "material" } : std::vector<std::string>{ "stands on" };
-        for (auto& N : Ordered(pe::node_kind::PART, pe::role::STANDS_ON)) Add(pe::node_kind::PART, N, PartIn, { "" });
+        // A part that others are taken out of (their Arg cuts) has one more way in, "cut by": the cutter's wire ends there, and the
+        // cutter itself has no wire into the model.
+        std::set<std::string> CutParts; for (auto& W : G.m_Wires) if (W.m_Role == pe::role::CUTS) CutParts.insert(W.m_To);
+        for (auto& N : Ordered(pe::node_kind::PART, pe::role::STANDS_ON))
+        {
+            auto In = PartIn; if (CutParts.count(N)) In.push_back("cut by");
+            Add(pe::node_kind::PART, N, std::move(In), { "" });
+        }
         Add(pe::node_kind::MODEL, "model", { "parts" }, {});
 
         std::set<std::tuple<int, int, int>> Seen;
@@ -101,7 +108,7 @@ namespace xgeom_static_editor::graph_tab
             if (F == At.end() || T == At.end() || F->second >= T->second) continue;
             int Row = 0;
             if (W.m_ToKind == pe::node_kind::PART)
-                Row = W.m_Role == pe::role::STANDS_ON ? 0 : W.m_Role == pe::role::MATERIAL ? 3 : (W.m_Port.starts_with("Pos") || W.m_Port.starts_with("Rot")) ? 2 : 1;
+                Row = W.m_Role == pe::role::CUTS ? static_cast<int>(PartIn.size()) : W.m_Role == pe::role::STANDS_ON ? 0 : W.m_Role == pe::role::MATERIAL ? 3 : (W.m_Port.starts_with("Pos") || W.m_Port.starts_with("Rot")) ? 2 : 1;
             if (!Seen.insert({ F->second, T->second, Row }).second) continue;
             Edges.push_back({ F->second, 0, T->second, Row, std::uint64_t(F->second) << 8, Edges.size() });
         }
