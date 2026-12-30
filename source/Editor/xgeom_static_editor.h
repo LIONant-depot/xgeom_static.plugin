@@ -11,6 +11,8 @@
 #include "source/Tools/Editor/xeditor_camera_toolbar.h"
 #include "source/Tools/Editor/xeditor_mesh_budget.h"
 #include "source/Tools/Editor/xeditor_transform_gizmo.h"
+#include "source/Tools/Editor/xeditor_frame_tasks.h"
+#include "source/Tools/Editor/xeditor_thumbnail_camera_fit.h"
 #include "dependencies/xresource_pipeline_v2/source/editor/xresource_editor_inspector_pickers.h"
 #include "plugins/xgeom_static.plugin/source/xgeom_static_descriptor.h"
 #include "plugins/xmaterial_instance.plugin/source/Editor/xmaterial_instance_import_editor.h"
@@ -306,9 +308,12 @@ namespace xgeom_static_editor
             AddPanel("Graph",              dock::bottom, [this] { DrawPartsGraph(); }, 0, [this] { std::wstring Path; return PartsFileOf(Path).empty(); });
 
             if (pDevice && m_Preview.Init(*pDevice)) ReloadResource();
+            m_pDevice   = pDevice;
+            // once a frame also while another editor is in front (the panels, and RenderExtraWindows with them, are not drawn then)
+            m_FrameTask = xeditor::g_FrameTasks.Add([this] { if (m_KeptFrame != ImGui::GetFrameCount()) KeepPartsFile(); KeepPicture(); });
         }
 
-        ~session() noexcept override { xresource::g_Mgr.ReleaseRef(m_GeomRef); }
+        ~session() noexcept override { xeditor::g_FrameTasks.Remove(m_FrameTask); xresource::g_Mgr.ReleaseRef(m_GeomRef); }
 
         void OnCompileStarted() noexcept override { if (m_Document.m_pDescriptor) m_Parts.OnCompileStarted(static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor)); }
         void OnCompiled() noexcept override { m_Parts.OnCompiled(); ReloadResource(); }
@@ -378,6 +383,156 @@ namespace xgeom_static_editor
             }
             return Out;
         } };
+        xeditor::lambda_query_cmd m_PartsMaterials{ m_Undo, "PartsMaterials", "The materials of the model's parts file and what each wears, then every material instance of the project that a file can name in the Path column of its Material record (the model then wears that material, with its textures, in place of a plain colour). Usage: PartsMaterials", [this]() -> std::string
+        {
+            // the project's own material instances by name, and how often each name is there (the same rule as FindProjectMaterial)
+            std::map<std::string, int> Names;
+            for (auto& L : xresource_editor::g_LibMgr.m_mLibraryDB)
+            {
+                L.second->m_InfoByTypeDataBase.FindAsReadOnly(xrsc::material_instance_type_guid_v, [&](const std::unique_ptr<xresource_editor::library_db::info_db>& InfoDB)
+                {
+                    for (auto& I : InfoDB->m_InfoDataBase)
+                    {
+                        const auto& Info = I.second.m_Info;
+                        if (Info.m_Name.empty() || xresource_editor::library_db::IsVirtual(I.second)) continue;
+                        if (!Info.m_RscLinks.empty() && Info.m_RscLinks[0] == xresource_editor::folder::trash_guid_v) continue;
+                        ++Names[Info.m_Name];
+                    }
+                });
+            }
+            std::string Out;
+            if (m_Document.m_pDescriptor)
+            {
+                auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
+                if (parts_panel::IsParts(Desc.m_ImportAsset))
+                {
+                    m_Parts.Sync(PartsFilePath(Desc));
+                    if (m_Parts.m_Why.empty())
+                    {
+                        Out += "The file's materials:\n";
+                        for (auto& M : m_Parts.m_Source.m_Materials)
+                        {
+                            const bool bFinish = std::any_of(m_Parts.m_Source.m_Finishes.begin(), m_Parts.m_Source.m_Finishes.end(), [&](auto& F) { return F.m_Material == M.m_Name; });
+                            const auto It = Names.find(M.m_Path);
+                            std::string Wears = M.m_Path.empty() ? std::string(bFinish ? "a plain colour (its Finish line)" : "nothing: no Path and no Finish line, so it is the grey of a model without material")
+                                              : It == Names.end() ? std::format("Path \"{}\" is no material of the project; {}", M.m_Path, bFinish ? "its Finish colour is used" : "it is grey")
+                                              : It->second > 1    ? std::format("Path \"{}\" is the name of {} materials of the project, so none is taken; {}", M.m_Path, It->second, bFinish ? "its Finish colour is used" : "it is grey")
+                                              : std::format("the project's material \"{}\", one repeat of its texture every {:g} m", M.m_Path, M.m_Size);
+                            Out += std::format("  {:<14} {}\n", M.m_Name, Wears);
+                        }
+                    }
+                }
+            }
+            Out += std::format("The project's materials a file can name in Path ({}):\n", Names.size());
+            if (Names.empty()) Out += "  none: the project has no material instance of its own, so a parts file can only give plain colours (Finish)\n";
+            for (auto& [Name, n] : Names) Out += n == 1 ? std::format("  {}\n", Name) : std::format("  {}   (there {} times: a name that is there more than once cannot be named)\n", Name, n);
+            return Out;
+        } };
+        // Picture: the compiled model alone, drawn into a picture of its own: the size and the direction asked for, no panel, no camera
+        // ring, and whether or not this editor is the one in front. (An AI judges its model by pictures: the panel's was 618 x 338 with
+        // the camera's globe on the model, and of whichever editor stood in front. 2026-12-30)
+        struct model_shot
+        {
+            preview::runtime            m_Runtime;
+            bool                        m_bReady = false, m_bBusy = false, m_bDone = false, m_bWant = false;      // m_bWant: asked for, drawn at the next frame's task (a command runs outside a frame, where nothing may be drawn)
+            xgpu::window*               m_pWindow = nullptr;
+            int                         m_WantW = 0, m_WantH = 0;
+            std::vector<std::uint32_t>  m_Pixels;
+            int                         m_Width = 0, m_Height = 0, m_Frames = 0;
+            std::wstring                m_Path;
+        };
+        std::unique_ptr<model_shot>     m_pShot;
+        std::string                     m_PictureLast;
+        xgpu::device*                   m_pDevice   = nullptr;
+        int                             m_FrameTask = 0, m_KeptFrame = -1;
+        void KeepPicture() noexcept
+        {
+            if (!m_pShot || !m_pShot->m_bBusy) return;
+            auto& Sh = *m_pShot;
+            if (Sh.m_bWant)
+            {
+                Sh.m_bWant = false;
+                auto* pGeom = m_bHasGeom ? xresource::g_Mgr.getResource(m_GeomRef) : nullptr;
+                if (!pGeom || !Sh.m_pWindow) { Sh.m_bBusy = false; m_PictureLast = "the compiled model was gone before the picture could be drawn"; return; }
+                Sh.m_Runtime.RebuildMaterials(*pGeom);
+                Sh.m_Runtime.Render(*Sh.m_pWindow, *pGeom, static_cast<float>(Sh.m_WantW), static_cast<float>(Sh.m_WantH));
+                if (!Sh.m_Runtime.m_RenderView.m_Output.m_Private) { Sh.m_bBusy = false; Sh.m_Runtime.ReleaseMaterials(); m_PictureLast = "the renderer gave no picture"; return; }
+                Sh.m_Frames = 0; Sh.m_bDone = false;
+                (void)Sh.m_pWindow->ReadbackTexture(Sh.m_Runtime.m_RenderView.m_Output, Sh.m_Pixels, Sh.m_Width, Sh.m_Height, Sh.m_bDone);
+                return;
+            }
+            if (!Sh.m_bDone) { if (++Sh.m_Frames > 900) { Sh.m_bBusy = false; Sh.m_Runtime.ReleaseMaterials(); m_PictureLast = "the picture was not read back in 900 frames; nothing was written"; } return; }
+            Sh.m_bBusy = false;
+            Sh.m_Runtime.ReleaseMaterials();
+            if (Sh.m_Width <= 0 || Sh.m_Height <= 0 || Sh.m_Pixels.size() < static_cast<std::size_t>(Sh.m_Width) * Sh.m_Height) { m_PictureLast = "the picture came back empty; nothing was written"; return; }
+            // (an xbitmap of raw pixels starts with the offset of its first mip, one slot ahead of the pixels; the alpha is made opaque)
+            std::vector<std::uint32_t> Padded(1 + static_cast<std::size_t>(Sh.m_Width) * Sh.m_Height);
+            Padded[0] = sizeof(xbitmap::mip);
+            for (std::size_t i = 0; i < static_cast<std::size_t>(Sh.m_Width) * Sh.m_Height; ++i) Padded[1 + i] = Sh.m_Pixels[i] | 0xFF000000u;
+            xbitmap Bitmap;
+            Bitmap.setup(Sh.m_Width, Sh.m_Height, xbitmap::format::R8G8B8A8, static_cast<std::uint64_t>(Sh.m_Width) * Sh.m_Height * sizeof(std::uint32_t), std::as_writable_bytes(std::span(Padded)), false, 1, 1);
+            std::filesystem::path Final(Sh.m_Path), Temp = Final;
+            Temp.replace_extension(L".part" + Final.extension().wstring());
+            if (xbmp::tools::writers::SaveSTDImage(Temp.wstring(), Bitmap)) { m_PictureLast = "the picture could not be written to " + parts_text::Narrow(Sh.m_Path); return; }
+            std::error_code Ec;
+            std::filesystem::rename(Temp, Final, Ec);
+            if (Ec) { std::filesystem::remove(Final, Ec); std::filesystem::rename(Temp, Final, Ec); }
+            m_PictureLast = std::format("written: {} ({} x {})", parts_text::Narrow(Sh.m_Path), Sh.m_Width, Sh.m_Height);
+        }
+        words_text_cmd  m_Picture{ m_Undo, "Picture", "Saves a picture of the compiled model alone (png, bmp, tga or jpg by the extension): no panel, no camera ring, whichever editor is in front. Without -Distance the whole model is in the picture. The file appears a few frames later; PictureInfo says when it is written. Usage: Picture -File \"D:/look/stool.png\" [-Size 1024x768] [-Yaw 30] [-Pitch 20] [-Distance 2.5] [-Target x,y,z]",
+            { { "File", "Where to write the picture" }, { "Size", "Width x height in picture elements, 64 to 2048 each (1024x768 when left out)" }, { "Yaw", "Degrees round the model (30 when left out); 180 more is the other side" },
+              { "Pitch", "Degrees the camera stands above the horizon, 89 is nearly straight down (20 when left out)" }, { "Distance", "How far the camera is from what it looks at (as far as shows the whole model when left out)" }, { "Target", "What the camera looks at: x,y,z (the model's middle when left out)" } },
+            [this](const auto& Args) -> std::string
+        {
+            if (!Args[0].first || Args[0].second.empty()) return "Picture: -File is missing. Usage: Picture -File \"D:/look/stool.png\" [-Size 1024x768] [-Yaw 30] [-Pitch 20]";
+            const std::filesystem::path Path = parts_text::Wide(Args[0].second);
+            if (Path.extension().empty()) return "Picture: the file needs an extension (png, bmp, tga or jpg)";
+            auto Number = [](const std::string& T, float& Out) { const auto R = std::from_chars(T.data(), T.data() + T.size(), Out); return R.ec == std::errc() && R.ptr == T.data() + T.size(); };
+            int W = 1024, H = 768;
+            if (Args[1].first)
+            {
+                const auto X = Args[1].second.find('x'); float fw = 0, fh = 0;
+                if (X == std::string::npos || !Number(Args[1].second.substr(0, X), fw) || !Number(Args[1].second.substr(X + 1), fh) || fw < 64 || fh < 64 || fw > 2048 || fh > 2048) return "Picture: -Size is width x height, as 1024x768, each 64 to 2048";
+                W = static_cast<int>(fw); H = static_cast<int>(fh);
+            }
+            float Yaw = 30, Pitch = 20, Distance = -1, Tx = 0, Ty = 0, Tz = 0;
+            if (Args[2].first && !Number(Args[2].second, Yaw))   return "Picture: -Yaw takes a number of degrees";
+            if (Args[3].first && (!Number(Args[3].second, Pitch) || Pitch < -89 || Pitch > 89)) return "Picture: -Pitch takes a number of degrees, -89 to 89";
+            if (Args[4].first && (!Number(Args[4].second, Distance) || Distance <= 0)) return "Picture: -Distance takes a number above 0";
+            if (Args[5].first)
+            {
+                const auto& T = Args[5].second; const auto A = T.find(','), B = T.find(',', A == std::string::npos ? 0 : A + 1);
+                if (A == std::string::npos || B == std::string::npos || !Number(T.substr(0, A), Tx) || !Number(T.substr(A + 1, B - A - 1), Ty) || !Number(T.substr(B + 1), Tz)) return "Picture: -Target takes x,y,z";
+            }
+            auto* pHost   = xeditor::host::current();
+            auto* pWindow = pHost ? pHost->find<xgpu::window>() : nullptr;
+            auto* pGeom   = m_bHasGeom ? xresource::g_Mgr.getResource(m_GeomRef) : nullptr;
+            if (!pGeom)                 return "Picture: there is no compiled model yet (CompileStatus says how the compile went)";
+            if (!m_pDevice || !pWindow) return "Picture: the editor has no graphics device here";
+            if (!m_pShot) m_pShot = std::make_unique<model_shot>();
+            auto& Sh = *m_pShot;
+            if (Sh.m_bBusy) return "Picture: the picture before this one is still being written; PictureInfo says when it is there";
+            if (!Sh.m_bReady) { if (!Sh.m_Runtime.Init(*m_pDevice, true)) return "Picture: the renderer for pictures could not be made"; Sh.m_bReady = true; }
+            constexpr float ToRadians = 3.14159265358979f / 180.0f;
+            auto& S = Sh.m_Runtime.m_Settings;
+            S.clear();
+            S.m_View.setFov(35_xdeg);
+            S.m_View.setAspect(static_cast<float>(W) / static_cast<float>(H));
+            S.m_View.setViewport({ 0, 0, W, H });
+            S.m_Angles.m_Yaw.m_Value   = Yaw * ToRadians;
+            S.m_Angles.m_Pitch.m_Value = -Pitch * ToRadians;        // (the view's own pitch is negative above the horizon, as the thumbnail's -12)
+            S.m_CameraTarget = Args[5].first ? xmath::fvec3(Tx, Ty, Tz) : pGeom->m_BBox.getCenter();
+            S.m_Distance     = Distance > 0 ? Distance : 1.08f * xeditor::ComputeTightFitDistance(S.m_View, S.m_Angles, S.m_CameraTarget, pGeom->m_BBox.m_Min, pGeom->m_BBox.m_Max);
+            std::error_code Ec;
+            if (Path.has_parent_path()) std::filesystem::create_directories(Path.parent_path(), Ec);
+            std::filesystem::remove(Path, Ec);
+            Sh.m_Path = Path.wstring(); Sh.m_pWindow = pWindow; Sh.m_WantW = W; Sh.m_WantH = H; Sh.m_bWant = true;
+            Sh.m_bBusy = true;
+            m_PictureLast = "being written: " + parts_text::Narrow(Sh.m_Path);
+            return std::format("Picture: queued, {} x {}, yaw {:g}, pitch {:g}, distance {:.3f}, looking at {:.3f},{:.3f},{:.3f}; the file appears a few frames later (PictureInfo)", W, H, Yaw, Pitch, S.m_Distance, S.m_CameraTarget.m_X, S.m_CameraTarget.m_Y, S.m_CameraTarget.m_Z);
+        } };
+        xeditor::lambda_query_cmd m_PictureInfo{ m_Undo, "PictureInfo", "What became of the last Picture: being written, written (with its file and size), or why not. Usage: PictureInfo", [this]() -> std::string
+        { return "PictureInfo: " + (m_PictureLast.empty() ? std::string("no picture was asked for yet") : m_PictureLast); } };
         words_text_cmd  m_PartsCheck{ m_Undo, "PartsCheck", "What the checks say about a parts file on disk, whether or not a model is made from it: good, with every part's place and size, or what to correct. It changes nothing. Usage: PartsCheck -File \"Assets/Parts/stool.xparts\"",
             { { "File", "The parts file: a full path, or one from the project's folder" } }, [this](const auto& Args) -> std::string
         {
@@ -500,6 +655,7 @@ namespace xgeom_static_editor
         }
         void KeepPartsFile() noexcept
         {
+            m_KeptFrame = ImGui::GetFrameCount();
             TakeUpCompile();
             if (!m_Document.m_pDescriptor) return;
             auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);

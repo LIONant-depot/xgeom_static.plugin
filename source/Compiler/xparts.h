@@ -35,6 +35,7 @@
 #include <unordered_map>
 #include <functional>
 #include <filesystem>
+#include <chrono>
 
 namespace xparts
 {
@@ -172,7 +173,7 @@ namespace xparts
     {
         inline bool Reserved( const std::string& N )
         {
-            for( auto p : { "min", "max", "over", "abs", "floor", "round", "sin", "cos", "tan", "sqrt", "atan2", "i", "k" } ) if( N == p ) return true;
+            for( auto p : { "min", "max", "over", "mod", "rand", "abs", "floor", "round", "sin", "cos", "tan", "sqrt", "atan2", "i", "k" } ) if( N == p ) return true;
             return N.empty();
         }
         struct eval
@@ -198,7 +199,7 @@ namespace xparts
                 {
                     std::string Name;
                     while( std::isalnum( static_cast<unsigned char>(*m_p) ) || *m_p == '_' ) Name += *m_p++;
-                    if( Name == "min" || Name == "max" || Name == "over" )
+                    if( Name == "min" || Name == "max" || Name == "over" || Name == "mod" )
                     {
                         if( !Take('(') ) { if( m_Error.empty() ) m_Error = Name + " needs two values in brackets"; return 0; }
                         const float a = Sum();
@@ -206,14 +207,20 @@ namespace xparts
                         const float b = Sum();
                         if( !Take(')') && m_Error.empty() ) m_Error = "a bracket is not closed";
                         if( Name == "over" ) return a > b + 1e-6f ? 1.0f : 0.0f;       // "longer than": 1 when the first is more than the second, else 0
+                        if( Name == "mod" ) { if( std::abs( b ) < 1e-9f ) { if( m_Error.empty() ) m_Error = "mod by zero"; return 0; } return a - b * std::floor( a / b + 1e-5f ); }     // what is left of a after whole b's: mod(i, 2) is 0 1 0 1
                         return Name == "min" ? std::min( a, b ) : std::max( a, b );
                     }
-                    if( Name == "floor" || Name == "round" || Name == "abs" )
+                    if( Name == "floor" || Name == "round" || Name == "abs" || Name == "rand" )
                     {
                         if( !Take('(') ) { if( m_Error.empty() ) m_Error = Name + " needs a value in brackets"; return 0; }
                         const float a = Sum();
                         if( !Take(')') && m_Error.empty() ) m_Error = "a bracket is not closed";
                         if( Name == "abs" ) return std::abs( a );
+                        if( Name == "rand" )        // a number from 0 to 1 that looks like chance and is the same every time for the same value: rand(i), rand(i + 100)
+                        {
+                            std::uint32_t h = std::uint32_t( std::int64_t( std::llround( double( a ) * 1000.0 ) ) ) * 2654435761u; h ^= h >> 15; h *= 2246822519u; h ^= h >> 13; h *= 3266489917u; h ^= h >> 16;
+                            return float( h & 0xFFFFFF ) / float( 0xFFFFFF );
+                        }
                         return Name == "floor" ? std::floor( a + 1e-5f ) : std::round( a );
                     }
                     if( Name == "sin" || Name == "cos" || Name == "tan" || Name == "sqrt" )
@@ -427,8 +434,95 @@ namespace xparts
             }
         }
 
+        // A flat outline as triangles: ears cut off one after another. Out: three numbers of the outline's points a triangle,
+        // counter-clockwise. -> false when the outline crosses itself or has no area.
+        inline bool Ears( const std::vector<std::array<float, 2>>& P, std::vector<std::array<int, 3>>& Out )
+        {
+            const int n = int( P.size() ); if( n < 3 ) return false;
+            float Area = 0; for( int i = 0; i < n; ++i ) { const auto& a = P[std::size_t( i )]; const auto& b = P[std::size_t( ( i + 1 ) % n )]; Area += a[0] * b[1] - b[0] * a[1]; }
+            if( std::abs( Area ) < 1e-10f ) return false;
+            std::vector<int> V( std::size_t( n ), 0 ); for( int i = 0; i < n; ++i ) V[std::size_t( i )] = Area > 0 ? i : n - 1 - i;
+            auto Cr = [&]( int a, int b, int c ) { return ( P[std::size_t( b )][0] - P[std::size_t( a )][0] ) * ( P[std::size_t( c )][1] - P[std::size_t( a )][1] ) - ( P[std::size_t( b )][1] - P[std::size_t( a )][1] ) * ( P[std::size_t( c )][0] - P[std::size_t( a )][0] ); };
+            int Guard = 0;
+            while( V.size() > 3 )
+            {
+                bool Cut = false;
+                for( std::size_t i = 0; i < V.size(); ++i )
+                {
+                    const int a = V[( i + V.size() - 1 ) % V.size()], b = V[i], c = V[( i + 1 ) % V.size()];
+                    if( Cr( a, b, c ) <= 1e-12f ) continue;         // a corner that turns in, or a straight one
+                    bool Holds = false;
+                    for( int q : V ) if( q != a && q != b && q != c && Cr( a, b, q ) >= -1e-12f && Cr( b, c, q ) >= -1e-12f && Cr( c, a, q ) >= -1e-12f ) { Holds = true; break; }
+                    if( Holds ) continue;
+                    Out.push_back( { a, b, c } ); V.erase( V.begin() + std::ptrdiff_t( i ) ); Cut = true; break;
+                }
+                if( !Cut )      // only straight corners are left, or the outline crosses itself
+                {
+                    bool Straight = false;
+                    for( std::size_t i = 0; i < V.size() && !Straight; ++i ) if( std::abs( Cr( V[( i + V.size() - 1 ) % V.size()], V[i], V[( i + 1 ) % V.size()] ) ) <= 1e-12f ) { V.erase( V.begin() + std::ptrdiff_t( i ) ); Straight = true; }
+                    if( !Straight || ++Guard > 4 * n ) return false;
+                }
+            }
+            if( V.size() == 3 && Cr( V[0], V[1], V[2] ) > 1e-12f ) Out.push_back( { V[0], V[1], V[2] } );
+            return !Out.empty();
+        }
+
+        // A flat outline (x, y in metres, any way round) pushed out along Z to a plate of the given thickness, round the middle
+        inline bool Plate( mesh& M, std::vector<std::array<float, 2>> P, float Thick )
+        {
+            // two sides that are no neighbours must not cross
+            {
+                const std::size_t n = P.size();
+                auto Cr = []( const std::array<float, 2>& a, const std::array<float, 2>& b, const std::array<float, 2>& c ) { return ( b[0] - a[0] ) * ( c[1] - a[1] ) - ( b[1] - a[1] ) * ( c[0] - a[0] ); };
+                for( std::size_t i = 0; i < n; ++i ) for( std::size_t j = i + 2; j < n; ++j )
+                {
+                    if( i == 0 && j + 1 == n ) continue;
+                    const auto& a = P[i]; const auto& b = P[( i + 1 ) % n]; const auto& c = P[j]; const auto& d = P[( j + 1 ) % n];
+                    if( Cr( a, b, c ) * Cr( a, b, d ) < 0 && Cr( c, d, a ) * Cr( c, d, b ) < 0 ) return false;
+                }
+            }
+            std::vector<std::array<int, 3>> Tris; if( !Ears( P, Tris ) ) return false;
+            float Area = 0; for( std::size_t i = 0; i < P.size(); ++i ) { const auto& a = P[i]; const auto& b = P[( i + 1 ) % P.size()]; Area += a[0] * b[1] - b[0] * a[1]; }
+            const float hz = Thick * 0.5f;
+            for( int Face = 0; Face < 2; ++Face )
+            {
+                const vec3 N = { 0, 0, Face ? -1.0f : 1.0f };
+                std::vector<std::int32_t> C; for( auto& p : P ) C.push_back( M.Corner( { p[0], p[1], Face ? -hz : hz }, N ) );
+                for( auto& T : Tris ) { if( Face ) M.Triangle( C[std::size_t( T[0] )], C[std::size_t( T[2] )], C[std::size_t( T[1] )] ); else M.Triangle( C[std::size_t( T[0] )], C[std::size_t( T[1] )], C[std::size_t( T[2] )] ); }
+            }
+            float Along = 0;
+            for( std::size_t i = 0; i < P.size(); ++i )
+            {
+                auto a = P[i], b = P[( i + 1 ) % P.size()]; if( Area < 0 ) std::swap( a, b );     // now the inside is on the left of a -> b
+                const float L = std::sqrt( ( b[0] - a[0] ) * ( b[0] - a[0] ) + ( b[1] - a[1] ) * ( b[1] - a[1] ) ); if( L < 1e-7f ) continue;
+                const vec3 N = { ( b[1] - a[1] ) / L, -( b[0] - a[0] ) / L, 0 };
+                const auto a0 = M.Wrapped( { a[0], a[1], hz }, N, Along, hz ), b0 = M.Wrapped( { b[0], b[1], hz }, N, Along + L, hz ), b1 = M.Wrapped( { b[0], b[1], -hz }, N, Along + L, -hz ), a1 = M.Wrapped( { a[0], a[1], -hz }, N, Along, -hz );
+                M.Quad( a0, a1, b1, b0 );
+                Along += L;
+            }
+            return true;
+        }
+
+        // The two flat ends of a turned shape that does not go all the way round: its outline at the start and at the end of the turn.
+        // The outline must be closed in itself (start on the axis and end on it, or come back to its first point) and bulge nowhere inward.
+        inline void TurnedEnds( mesh& M, std::vector<std::array<float, 2>> Outline, float rx, float rz, float SweepDeg )
+        {
+            if( Outline.size() > 1 && std::abs( Outline.front()[0] - Outline.back()[0] ) < 1e-7f && std::abs( Outline.front()[1] - Outline.back()[1] ) < 1e-7f ) Outline.pop_back();
+            for( int e = 0; e < 2; ++e )
+            {
+                const float t = e ? SweepDeg * pi_v / 180.0f : 0.0f, c = std::cos( t ), s = std::sin( t );
+                const vec3 N = Norm( e ? vec3{ -s * rz, 0, c * rx } : vec3{ s * rz, 0, -c * rx } );     // along the turn at the end, against it at the start
+                std::vector<std::int32_t> C; for( auto& p : Outline ) C.push_back( M.Corner( { c * rx * p[0], p[1], s * rz * p[0] }, N ) );
+                for( std::size_t k = 1; k + 1 < C.size(); ++k )
+                {
+                    const vec3 Tn = Cross( Sub( M.m_Corners[std::size_t( C[k] )].m_Pos, M.m_Corners[std::size_t( C[0] )].m_Pos ), Sub( M.m_Corners[std::size_t( C[k + 1] )].m_Pos, M.m_Corners[std::size_t( C[0] )].m_Pos ) );
+                    if( Dot( Tn, N ) >= 0 ) M.Triangle( C[0], C[k], C[k + 1] ); else M.Triangle( C[0], C[k + 1], C[k] );
+                }
+            }
+        }
+
         // A round tube along a list of points, with flat ends. Corners sharper than nothing are rounded when Bend > 0.
-        inline void Tube( mesh& M, std::vector<vec3> Points, float Radius, float Bend, int Sides )
+        inline void Tube( mesh& M, std::vector<vec3> Points, float Radius, float Bend, int Sides, float Taper = 1, float TurnDeg = 0 )
         {
             // Round the corners: each inner point becomes a short arc
             if( Bend > 0 && Points.size() > 2 )
@@ -461,6 +555,9 @@ namespace xparts
             std::vector<std::vector<std::int32_t>> Rings;
             vec3 Side = {};
             float Along = 0;        // metres along the tube so far, for the texture
+            // Taper: the thickness at the far end as a part of the thickness at the start, changing evenly along the way
+            float Whole = 0; for( std::size_t i = 1; i < Points.size(); ++i ) Whole += Len( Sub( Points[i], Points[i - 1] ) );
+            const float Turn0 = TurnDeg * pi_v / 180.0f;
             for( std::size_t i = 0; i < Points.size(); ++i )
             {
                 vec3 Dir;
@@ -475,11 +572,12 @@ namespace xparts
                 float Stretch = 1.0f;
                 if( i > 0 && i + 1 < Points.size() ) Stretch = 1.0f / std::max( 0.3f, Dot( Dir, Norm( Sub( Points[i], Points[i - 1] ) ) ) );
                 std::vector<std::int32_t> Ring( Sides + 1 );
+                const float Here = Radius * ( 1 + ( Taper - 1 ) * ( Whole > 0 ? Along / Whole : 0 ) );
                 for( int k = 0; k <= Sides; ++k )
                 {
-                    const float t = 2 * pi_v * float( k % Sides ) / float( Sides );
+                    const float t = Turn0 + 2 * pi_v * float( k % Sides ) / float( Sides );
                     const vec3 N = Add( Mul( Side, std::cos(t) ), Mul( Up, std::sin(t) ) );
-                    Ring[k] = M.Wrapped( Add( Points[i], Mul( N, Radius * Stretch ) ), N, 2 * pi_v * Radius * ( float( k ) / float( Sides ) - 0.5f ), Along );
+                    Ring[k] = M.Wrapped( Add( Points[i], Mul( N, Here * Stretch ) ), N, 2 * pi_v * Radius * ( float( k ) / float( Sides ) - 0.5f ), Along );
                 }
                 Rings.push_back( Ring );
                 if( i > 0 ) M.m_Stretches.push_back( { Points[i - 1], Points[i] } );
@@ -659,8 +757,26 @@ namespace xparts
             return true;
         }
 
+        // How much work one check may take. No text may hold the editor up: a check that goes over ends with a mistake that says
+        // so, where it stood. (2026-12-30: a helper's cart held the editor for minutes at 20 GB. That fault is repaired; this is
+        // for the next one nobody has seen.) Counted in pieces looked at, and in time for what the count does not catch.
+        struct work_limits { double m_Seconds = 20; std::size_t m_Pieces = 200'000'000; std::size_t m_Corners = 2'000'000; std::size_t m_Triangles = 2'000'000; };
+        inline work_limits& WorkLimits() { static work_limits L; return L; }
+        struct work { std::chrono::steady_clock::time_point m_Until; std::size_t m_Pieces = 0, m_NextLook = 4096; bool m_bOver = false, m_bSaid = false; };
+        inline work*& WorkNow() { static thread_local work* p = nullptr; return p; }
+        inline bool WorkOver( std::size_t Pieces = 1 )
+        {
+            work* p = WorkNow(); if( !p ) return false;
+            if( p->m_bOver ) return true;
+            p->m_Pieces += Pieces;
+            if( p->m_Pieces > WorkLimits().m_Pieces ) p->m_bOver = true;
+            else if( p->m_Pieces >= p->m_NextLook ) { p->m_NextLook = p->m_Pieces + 4096; if( std::chrono::steady_clock::now() > p->m_Until ) p->m_bOver = true; }
+            return p->m_bOver;
+        }
+
         struct cut_report
         {
+            bool m_bStopped  = false;       // it was more work than a check may take: the target is as it was
             bool m_bTookAway = false;       // some of the target is gone
             bool m_bNewFaces = false;       // the cutter left faces of its own inside the target
             bool m_bAllGone  = false;       // nothing of the target is left
@@ -701,6 +817,7 @@ namespace xparts
             for( std::size_t i = 0; i < T.m_Triangles.size(); ++i )
             {
                 const auto& Tr = T.m_Triangles[i];
+                if( WorkOver() ) { R = {}; R.m_bStopped = true; return R; }
                 if( Apart( BoxOf( T, Tr ), C.m_Box, 0 ) ) { Kept.push_back( std::int32_t( i ) ); continue; }
                 In = PolyOf( T, Tr ); Outside.clear();
                 const vec3 Faces = PlaneOf( T, Tr ).m_N;
@@ -749,6 +866,7 @@ namespace xparts
                         if( Back.size() >= 3 )  Next.push_back( Back );
                     }
                     Frags.swap( Next );
+                    if( WorkOver( Frags.size() ) || Frags.size() > WorkLimits().m_Corners ) { R = {}; R.m_bStopped = true; return R; }
                 }
                 std::size_t nIn = 0; std::vector<char> isIn( Frags.size(), 0 );
                 for( std::size_t f = 0; f < Frags.size(); ++f )
@@ -800,34 +918,79 @@ namespace xparts
                 return Len( Cross( Sub( B, A ), Sub( Cc, A ) ) ) < cut_weld_v * Longest;        // lower than a weld is wide
             };
             std::vector<std::array<std::int32_t, 3>> Done; std::vector<std::int32_t> DoneMats;
-            std::vector<std::pair<std::array<std::int32_t, 3>, std::int32_t>> Open;
-            for( std::size_t i = 0; i < Tris.size(); ++i ) Open.push_back( { Tris[i], Mats[i] } );
+            // A triangle still to look at, and the places that have divided it or one it came out of. A place divides a triangle
+            // once: the pieces that hold the spot have it as a corner, and for the others it is at most a weld away by chance.
+            // Without this list two places a little further apart than a weld handed one triangle to and fro for ever
+            // (a cart's rim with twelve thin cuts, 2026-12-30: the editor stood still and took 20 GB).
+            struct open { std::array<std::int32_t, 3> m_Tr; std::int32_t m_Mat; std::vector<std::int32_t> m_Used; bool m_bStays = false; };
+            std::vector<open> Open;
+            for( std::size_t i = 0; i < Tris.size(); ++i ) Open.push_back( { Tris[i], Mats[i], {}, i < Kept.size() } );       // what the target had before stays: a splinter of an earlier cut closes its skin
+            auto Same = [&]( std::int32_t a, std::int32_t b, std::int32_t c ) { return At[std::size_t( a )] == At[std::size_t( b )] || At[std::size_t( b )] == At[std::size_t( c )] || At[std::size_t( a )] == At[std::size_t( c )]; };
+            std::vector<char> Gone( Pl.m_At.size(), 0 );        // a place that was laid onto its neighbour
+            auto FlatAt = [&]( const vec3& A, const vec3& B, const vec3& Cc )
+            {
+                const float Longest = std::max( { Len( Sub( B, A ) ), Len( Sub( Cc, B ) ), Len( Sub( A, Cc ) ) } );
+                return Len( Cross( Sub( B, A ), Sub( Cc, A ) ) ) < cut_weld_v * Longest;
+            };
             while( !Open.empty() )
             {
-                const auto [Tr, Mat] = Open.back(); Open.pop_back();
-                if( Flat( Tr[0], Tr[1], Tr[2] ) ) continue;
+                open O = std::move( Open.back() ); Open.pop_back();
+                if( WorkOver( 1 + Close.size() / 64 ) || Corners.size() > WorkLimits().m_Corners ) { R = {}; R.m_bStopped = true; return R; }
+                const auto Tr = O.m_Tr; const auto Mat = O.m_Mat;
+                // Without area it goes, and its neighbour is divided at the corner in the middle. Not so a splinter that came out of a
+                // dividing: the place that made it divides its neighbours no more, so the splinter itself has to close the skin there.
+                if( Same( Tr[0], Tr[1], Tr[2] ) || ( !O.m_bStays && Flat( Tr[0], Tr[1], Tr[2] ) ) ) continue;
                 box Bx{ Corners[std::size_t( Tr[0] )].m_Pos, Corners[std::size_t( Tr[0] )].m_Pos }; Bx.Add( Corners[std::size_t( Tr[1] )].m_Pos ); Bx.Add( Corners[std::size_t( Tr[2] )].m_Pos );
                 bool Was = false;
                 if( !Apart( Bx, Near, cut_weld_v ) ) for( auto p : Close )
                 {
-                    const vec3& V = Pl.m_At[std::size_t( p )];
+                    if( Gone[std::size_t( p )] ) continue;
+                    const vec3 V = Pl.m_At[std::size_t( p )];
                     bool Out = false; for( int a = 0; a < 3; ++a ) Out = Out || V[a] < Bx.m_Min[a] - cut_weld_v || V[a] > Bx.m_Max[a] + cut_weld_v;
                     if( Out ) continue;
+                    if( At[std::size_t( Tr[0] )] == p || At[std::size_t( Tr[1] )] == p || At[std::size_t( Tr[2] )] == p ) continue;
+                    if( std::find( O.m_Used.begin(), O.m_Used.end(), p ) != O.m_Used.end() ) continue;
                     for( int k = 0; k < 3 && !Was; ++k )
                     {
                         const std::int32_t ia = Tr[std::size_t( k )], ib = Tr[std::size_t( ( k + 1 ) % 3 )], ic = Tr[std::size_t( ( k + 2 ) % 3 )];
-                        if( At[std::size_t( ia )] == p || At[std::size_t( ib )] == p ) continue;
-                        const vec3& A = Pl.m_At[std::size_t( At[std::size_t( ia )] )]; const vec3 E = Sub( Pl.m_At[std::size_t( At[std::size_t( ib )] )], A );
+                        const vec3 A = Pl.m_At[std::size_t( At[std::size_t( ia )] )], B = Pl.m_At[std::size_t( At[std::size_t( ib )] )], Cc = Pl.m_At[std::size_t( At[std::size_t( ic )] )];
+                        const vec3 E = Sub( B, A );
                         const float t = Dot( Sub( V, A ), E ) / Dot( E, E );
                         if( t <= 0 || t >= 1 || Len( Sub( V, Add( A, Mul( E, t ) ) ) ) > cut_weld_v ) continue;
+                        // So near an end of the side that the piece at that end would have no area: the place is that end. It is
+                        // laid onto it everywhere at once, so every triangle that met there still meets its neighbours.
+                        const bool AtA = FlatAt( A, V, Cc ) && Len( Sub( V, A ) ) <= 8 * cut_weld_v, AtB = FlatAt( V, B, Cc ) && Len( Sub( V, B ) ) <= 8 * cut_weld_v;
+                        if( AtA || AtB )
+                        {
+                            const std::int32_t To = At[std::size_t( AtA ? ia : ib )];
+                            for( auto& a : At ) if( a == p ) a = To;
+                            Gone[std::size_t( p )] = 1;
+                            Open.push_back( std::move( O ) );
+                            Was = true; break;
+                        }
                         corner Co = Between( Corners[std::size_t( ia )], Corners[std::size_t( ib )], t ); Co.m_Pos = V;
                         const auto iNew = std::int32_t( Corners.size() ); Corners.push_back( Co ); At.push_back( p );
-                        Open.push_back( { { ia, iNew, ic }, Mat } ); Open.push_back( { { iNew, ib, ic }, Mat } );
+                        O.m_Used.push_back( p );
+                        Open.push_back( { { ia, iNew, ic }, Mat, O.m_Used, true } ); Open.push_back( { { iNew, ib, ic }, Mat, std::move( O.m_Used ), true } );
                         Was = true;
                     }
                     if( Was ) break;
                 }
                 if( !Was ) { Done.push_back( Tr ); DoneMats.push_back( Mat ); }
+            }
+
+            // A triangle that stands alone, with no neighbour on any of its three sides, closes nothing: it is a splinter of the
+            // cutter's skin that was judged inside where it only lies along the target's skin (0.5 mm wide on the cart's rim). It goes.
+            {
+                std::map<std::pair<std::int32_t, std::int32_t>, int> Sides;
+                auto Lives = [&]( const std::array<std::int32_t, 3>& Tr ) { return !Same( Tr[0], Tr[1], Tr[2] ); };
+                for( auto& Tr : Done ) if( Lives( Tr ) ) for( std::size_t k = 0; k < 3; ++k ) Sides[{ At[std::size_t( Tr[k] )], At[std::size_t( Tr[( k + 1 ) % 3] )] }]++;
+                for( std::size_t i = 0; i < Done.size(); ++i )
+                {
+                    const auto& Tr = Done[i]; if( !Lives( Tr ) ) continue;
+                    int Alone = 0; for( std::size_t k = 0; k < 3; ++k ) Alone += Sides.count( { At[std::size_t( Tr[( k + 1 ) % 3] )], At[std::size_t( Tr[k] )] } ) ? 0 : 1;
+                    if( Alone == 3 ) Done[i] = { Tr[0], Tr[0], Tr[0] };        // without area: left out below
+                }
             }
 
             // 5. Only the corners that are used, each standing exactly in its place. The triangles of one material stand together
@@ -840,6 +1003,7 @@ namespace xparts
             for( std::size_t i : Order )
             {
                 std::array<std::int32_t, 3> Tr = Done[i];
+                if( Same( Tr[0], Tr[1], Tr[2] ) ) continue;     // a place laid onto its neighbour can leave a finished triangle with two corners in one place
                 for( auto& c : Tr )
                 {
                     auto& n = NewIndex[std::size_t( c )];
@@ -1036,6 +1200,10 @@ namespace xparts
         using namespace details;
         model M;
         auto Bad = [&]( std::string Text ) { M.m_Errors.push_back( std::move( Text ) ); };
+
+        // one check, one allowance of work (a check inside a check shares its allowance)
+        work Work; Work.m_Until = std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>( std::chrono::duration<double>( WorkLimits().m_Seconds ) );
+        struct work_scope { work* m_pOld; bool m_bMine; work_scope( work& W ) : m_pOld( WorkNow() ), m_bMine( WorkNow() == nullptr ) { if( m_bMine ) WorkNow() = &W; } ~work_scope() { if( m_bMine ) WorkNow() = m_pOld; } } WorkScope( Work );
 
         std::map<std::string, float> Values;
         for( auto& P : S.m_Params )
@@ -1248,7 +1416,7 @@ namespace xparts
             if( auto It = Args.find( "if" ); It != Args.end() )
             {
                 float v = 1; if( !Number( It->second, v, Where + ", Arg if" ) ) continue;
-                if( v == 0 ) { Allowed( { "sides", "top", "profile", "sweep", "path", "bend", "section", "bevel" } ); continue; }
+                if( v == 0 ) { Allowed( { "sides", "top", "profile", "sweep", "path", "bend", "section", "bevel", "hole", "taper", "turn" } ); continue; }
             }
 
             vec3 Size = {}, Pos = {}, Rot = {};
@@ -1264,7 +1432,7 @@ namespace xparts
             Ok = PosRot( 0, Pos, Rot ) && Ok;
             vec3 EndA = { 0, 0, 0 }, EndB = { 0, 0, 0 };
 
-            mesh Mesh;
+            mesh Mesh; float PlateArea = 0;
             const bool isTube = P.m_Shape == "tube";
             if( Ok ) for( int a = 0; a < 3; ++a )
             {
@@ -1281,23 +1449,28 @@ namespace xparts
             }
             else if( P.m_Shape == "cyl" )
             {
-                Allowed( { "sides", "top", "bevel" } );
+                Allowed( { "sides", "top", "bevel", "hole", "sweep" } );
                 const int   Sides = int( ArgNumber( "sides", 16, 3, 128 ) );
                 const float Top   = ArgNumber( "top", 1, 0, 100 );
                 const float Bevel = ArgNumber( "bevel", 0, 0, 1000 );
+                const float Hole  = ArgNumber( "hole", 0, 0, 0.98f );       // the hole's width as a part of the outer width: a pipe, a rim, a round wall
+                const float Sweep = ArgNumber( "sweep", 360, 1, 360 );      // less than all the way round: a piece of cake, or with a hole a box bent round
                 // A bevel cuts the two rims at 45 degrees: Bevel metres off the height and off the radius, as a part of the radius
                 const float hy = Size[1] * 0.5f, Thin = std::min( { Size[0], Size[1], Size[2] } ), In = Bevel / std::max( 1e-6f, 0.25f * ( Size[0] + Size[2] ) );
                 if( Ok && Bevel * 2 >= Thin ) { Bad( std::format( "{}: Arg bevel is {} m, and the part is only {} m at its thinnest; a bevel must be less than half of that", Where, Bevel, Thin ) ); Ok = false; }
-                if( Ok && Bevel > 0 )
-                {
-                    std::vector<std::array<float, 2>> Outline = { { 0, -hy }, { 1 - In, -hy }, { 1, -hy + Bevel } };
-                    if( Top - In > 0.01f ) { Outline.push_back( { Top, hy - Bevel } ); Outline.push_back( { Top - In, hy } ); } else Outline.push_back( { Top, hy } );      // a point, or nearly: no rim to cut
-                    Outline.push_back( { 0, hy } );
-                    Turned( Mesh, Outline, Size[0] * 0.5f, Size[2] * 0.5f, Sides, 360 );
-                }
-                else
-                if( Ok ) Turned( Mesh, { { 0, -Size[1] * 0.5f }, { 1, -Size[1] * 0.5f }, { Top, Size[1] * 0.5f }, { 0, Size[1] * 0.5f } }, Size[0] * 0.5f, Size[2] * 0.5f, Sides, 360 );
                 if( Ok && Top > 1 ) { Bad( std::format( "{}: Arg top is {}; it is the top's width as a part of the bottom's, 0 to 1 (turn the part over for a wider top)", Where, Top ) ); Ok = false; }
+                if( Ok && Hole > 0 && Hole + In + 0.01f >= Top ) { Bad( std::format( "{}: Arg hole is {} and the top is {} of the width{}: the hole must be narrower than the top, or no wall is left", Where, Hole, Top, Bevel > 0 ? " (less its bevel)" : "" ) ); Ok = false; }
+                if( Ok )
+                {
+                    // from the bottom's inner end outward, up the side, and back in along the top
+                    std::vector<std::array<float, 2>> Outline = { { Hole, -hy } };
+                    if( Bevel > 0 ) { Outline.push_back( { 1 - In, -hy } ); Outline.push_back( { 1, -hy + Bevel } ); } else Outline.push_back( { 1, -hy } );
+                    if( Bevel > 0 && Top - In > 0.01f ) { Outline.push_back( { Top, hy - Bevel } ); Outline.push_back( { Top - In, hy } ); } else Outline.push_back( { Top, hy } );      // a point, or nearly: no rim to cut
+                    Outline.push_back( { Hole, hy } );
+                    if( Hole > 0 ) Outline.push_back( { Hole, -hy } );      // the wall of the hole
+                    Turned( Mesh, Outline, Size[0] * 0.5f, Size[2] * 0.5f, Sides, Sweep );
+                    if( Sweep < 359.999f ) TurnedEnds( Mesh, Outline, Size[0] * 0.5f, Size[2] * 0.5f, Sweep );
+                }
             }
             else if( P.m_Shape == "wedge" )
             {
@@ -1363,11 +1536,38 @@ namespace xparts
                 }
                 if( Ok ) Turned( Mesh, Outline, Size[0] * 0.5f, Size[2] * 0.5f, Sides, Sweep );
             }
+            else if( P.m_Shape == "plate" )
+            {
+                // A flat outline pushed out: the Profile's points are places on the plate's face, R across its width (0 the left
+                // edge, 1 the right) and Y up its height, joined in the order written and closed by itself; Size Z is how thick.
+                Allowed( { "profile" } );
+                std::vector<std::array<float, 2>> Outline;
+                if( auto It = Args.find( "profile" ); It == Args.end() ) { Bad( std::format( "{}: a plate needs an Arg 'profile' that names its outline in the Profile record", Where ) ); Ok = false; }
+                else
+                {
+                    for( auto& Pt : S.m_Profiles ) if( Pt.m_Name == It->second )
+                    {
+                        float r = 0, y = 0;
+                        const bool Both = Number( Pt.m_R, r, std::format( "profile '{}', R", Pt.m_Name ) ) & Number( Pt.m_Y, y, std::format( "profile '{}', Y", Pt.m_Name ) );
+                        if( !Both ) { Ok = false; continue; }
+                        if( r < 0 || r > 1 || y < 0 || y > 1 ) { Bad( std::format( "profile '{}': the point {} {} is outside 0 to 1 (for a plate R is a part of the width, Y a part of the height)", Pt.m_Name, r, y ) ); Ok = false; }
+                        Outline.push_back( { ( r - 0.5f ) * Size[0], ( y - 0.5f ) * Size[1] } );
+                    }
+                    if( Outline.size() > 3 && std::abs( Outline.front()[0] - Outline.back()[0] ) < 1e-6f && std::abs( Outline.front()[1] - Outline.back()[1] ) < 1e-6f ) Outline.pop_back();
+                    if( Ok && Outline.size() < 3 ) { Bad( std::format( "{}: profile '{}' has fewer than 3 points in the Profile record; a plate's outline needs at least a triangle", Where, It->second ) ); Ok = false; }
+                    if( Ok && Outline.size() > 256 ) { Bad( std::format( "{}: profile '{}' has {} points; a plate's outline takes up to 256", Where, It->second, Outline.size() ) ); Ok = false; }
+                }
+                for( std::size_t q = 0; q < Outline.size(); ++q ) { const auto& a = Outline[q]; const auto& c = Outline[( q + 1 ) % Outline.size()]; PlateArea += 0.5f * ( a[0] * c[1] - c[0] * a[1] ); }
+                PlateArea = std::abs( PlateArea );
+                if( Ok && !Plate( Mesh, Outline, Size[2] ) ) { Bad( std::format( "{}: its outline crosses itself or has no area; the points go round the plate once, each joined to the next", Where ) ); Ok = false; }
+            }
             else if( isTube )
             {
-                Allowed( { "sides", "path", "bend" } );
+                Allowed( { "sides", "path", "bend", "taper", "turn" } );
                 const int   Sides = int( ArgNumber( "sides", 12, 3, 64 ) );
                 const float Bend  = ArgNumber( "bend", 0, 0, 100 );
+                const float Taper = ArgNumber( "taper", 1, 0.02f, 10 );     // the thickness at the far end as a part of the thickness at the start
+                const float TurnS = ArgNumber( "turn", 0, -360, 360 );      // the section turned round the tube: sides 4 with turn 45 is a square beam lying flat
                 std::vector<vec3> Points;
                 if( auto It = Args.find( "path" ); It == Args.end() ) { Bad( std::format( "{}: a tube needs an Arg 'path' that names a line of the Path record", Where ) ); Ok = false; }
                 else
@@ -1381,14 +1581,15 @@ namespace xparts
                     }
                     if( Points.size() < 2 ) { Bad( std::format( "{}: path '{}' has fewer than 2 points in the Path record", Where, It->second ) ); Ok = false; }
                 }
-                if( Ok ) { Tube( Mesh, Points, Size[0] * 0.5f, Bend, Sides ); EndA = Points.front(); EndB = Points.back(); }
+                if( Ok ) { Tube( Mesh, Points, Size[0] * 0.5f, Bend, Sides, Taper, TurnS ); EndA = Points.front(); EndB = Points.back(); }
             }
             else if( P.m_Shape == "use" ) { Bad( std::format( "{}: the file it uses was not read (a use is taken apart when the file is loaded)", Where ) ); Ok = false; }
-            else { Bad( std::format( "{}: shape '{}' is not known (box, wedge, cyl, sphere, ring, lathe, tube, use)", Where, P.m_Shape ) ); Ok = false; }
+            else { Bad( std::format( "{}: shape '{}' is not known (box, wedge, cyl, sphere, ring, lathe, plate, tube, use)", Where, P.m_Shape ) ); Ok = false; }
 
             // A part with the Arg cuts takes away: it is not in the model, its shape is taken out of the parts the Arg names
             const bool isCutter = Args.count( "cuts" ) != 0;
             if( isCutter && Ok && P.m_Shape != "box" && P.m_Shape != "cyl" && P.m_Shape != "wedge" && P.m_Shape != "sphere" ) { Bad( std::format( "{}: a {} cannot take away (Arg cuts); a box, a wedge, a cyl and a sphere can", Where, P.m_Shape ) ); Ok = false; }
+            if( isCutter && Ok && P.m_Shape == "cyl" && ( Args.count( "hole" ) || Args.count( "sweep" ) ) ) { Bad( std::format( "{}: a cyl with a hole or a sweep cannot take away (Arg cuts): what takes away must bulge nowhere inward", Where ) ); Ok = false; }
             if( isCutter && !Words( P.m_On ).empty() ) { Bad( std::format( "{}: it takes away (Arg cuts), so it stands on nothing; its On must be \"-\"", Where ) ); Ok = false; }
 
             int iMaterial = -1;
@@ -1403,7 +1604,13 @@ namespace xparts
                 const bool isRoundXZ = std::abs( Size[0] - Size[2] ) <= 0.02f * std::max( Size[0], Size[2] );
                 const float Disc = pi_v * 0.25f * Size[0] * Size[2];
                 if( isTube ) { Round = 3; Volume = 0; for( auto& St : Mesh.m_Stretches ) Volume += pi_v * 0.25f * Size[0] * Size[0] * Len( Sub( St[1], St[0] ) ); }
-                else if( P.m_Shape == "cyl" )    { const float Top = ArgNumber( "top", 1, 0, 100 ); Volume = Disc * Size[1] * ( 1 + Top + Top * Top ) / 3; if( isRoundXZ && Top > 0.9f ) Round = 1; }
+                else if( P.m_Shape == "cyl" )
+                {
+                    const float Top = ArgNumber( "top", 1, 0, 100 ), Hole = ArgNumber( "hole", 0, 0, 0.98f ), Sweep = ArgNumber( "sweep", 360, 1, 360 );
+                    Volume = Disc * Size[1] * ( ( 1 + Top + Top * Top ) / 3 - Hole * Hole ) * Sweep / 360;
+                    if( isRoundXZ && Top > 0.9f && Sweep > 359.9f ) Round = 1;
+                }
+                else if( P.m_Shape == "plate" ) Volume = std::max( 1e-9f, PlateArea * Size[2] );
                 else if( P.m_Shape == "sphere" ) { Volume = Disc * Size[1] * 2 / 3; if( isRoundXZ && std::abs( Size[0] - Size[1] ) <= 0.02f * Size[0] ) Round = 2; }
                 else if( P.m_Shape == "ring" )   { Volume = pi_v * 0.25f * Size[1] * Size[1] * pi_v * ( 0.5f * ( Size[0] + Size[2] ) - Size[1] ); if( isRoundXZ ) Round = 1; }
                 else if( P.m_Shape == "lathe" )
@@ -1518,6 +1725,12 @@ namespace xparts
         if( S.m_Parts.empty() ) Bad( "the model has no parts" );
         else if( M.m_Solids.empty() && M.m_Errors.empty() ) Bad( M.m_Cutters.empty() ? "every part is switched off, so the model is empty" : "every part that is there takes away (Arg cuts), so the model is empty" );
 
+        // Too big to go on with: said before the cuts, which look at every triangle
+        {
+            std::size_t n = 0; for( auto& So : M.m_Solids ) n += So.m_Triangles.size(); for( auto& So : M.m_Cutters ) n += So.m_Triangles.size();
+            if( n > WorkLimits().m_Triangles ) { Bad( std::format( "the model has {} triangles before its cuts; more than {} is not checked. Fewer copies (Repeat, Group) or fewer sides", n, WorkLimits().m_Triangles ) ); return M; }
+        }
+
         // The cuts. Every copy of a cutter is taken out of every copy of each part its Arg cuts names, in the order of the file.
         if( M.m_Errors.empty() && !M.m_Cutters.empty() )
         {
@@ -1548,6 +1761,11 @@ namespace xparts
                         for( auto pC : Mine )
                         {
                             const cut_report R = Cut( T, *pC );
+                            if( R.m_bStopped )
+                            {
+                                if( !Work.m_bSaid ) Bad( std::format( "{}: taking it out of '{}' is more work than one check may take (over {:.0f} seconds, or millions of pieces). Make it less: fewer copies of the cutter, fewer cuts in the same part, or fewer sides on what is round", Where, T.m_Name, WorkLimits().m_Seconds ) );
+                                Work.m_bSaid = true; Stop = true; break;
+                            }
                             if( R.m_bAllGone ) { Bad( std::format( "{} takes all of '{}' away: nothing of it is left", Where, T.m_Name ) ); Stop = true; break; }
                             if( R.m_bTookAway ) { Any = true; if( T.m_Round != 3 ) { CutBoxes( T, *pC ); T.m_Round = 0; } T.m_Volume = MeshVolume( T ); }
                             else if( R.m_bNewFaces ) { Any = true; M.m_Remarks.push_back( std::format( "{} makes a hollow inside '{}' that nobody can see", Where, T.m_Name ) ); }

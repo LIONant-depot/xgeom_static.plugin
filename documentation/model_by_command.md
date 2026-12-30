@@ -102,16 +102,39 @@ xeditorcli stool\PartsMistakes
 As a picture:
 
 ```
-xeditorcli stool\FrameSubject
-xeditorcli stool\SetCamera -Yaw 30 -Pitch -15
-xeditorcli CaptureWindow -File "D:\Games\stool.png" -Panel Preview
+xeditorcli stool\Picture -File "D:\Games\stool.png"
+xeditorcli stool\Picture -File "D:\Games\stool_back.png" -Size 1280x720 -Yaw 210 -Pitch 10
+xeditorcli stool\Picture -File "D:\Games\stool_seat.png" -Distance 0.8 -Target 0,0.45,0
+xeditorcli stool\PictureInfo
 ```
 
-`-Panel Preview` gives the model's view alone; `-Panel Graph` the graph; without `-Panel` the whole editor window. The
-file is there a second or two after the answer. A negative pitch looks down on the model. Yaw 0 looks at the front (the side of +z); yaw 30 shows the front and
-the right side. `GetCamera` says where the camera is. The small globe of three rings in the middle of the picture, with a distance
-written under it, is the camera's target and not a part of the model; so is the grid of the floor and its red and blue
-lines (the x and z axes).
+`Picture` draws the compiled model alone into a file of its own: no panel, no camera ring, and it does not matter which
+editor is in front. Without `-Size` it is 1024 x 768 (64 to 2048 each way). `-Yaw` goes round the model (30 when left out;
+180 more is the other side), `-Pitch` is how many degrees the camera stands above the horizon (20 when left out). Without
+`-Distance` the whole model is in the picture; with `-Distance` and `-Target x,y,z` you look at one place from near. The
+answer says where the camera stands. The file is there a few frames later: `PictureInfo` says `written` with the file and
+its size, or why not. One picture at a time for each model. What is in the picture and not of the model: the grid of the
+floor and its red and blue lines (the x and z axes).
+
+Look at the model from at least two sides, and from near where the detail is; a fault that hides behind the model in one
+picture is plain in the other.
+
+`CaptureWindow -File f -Panel Preview` is the other kind of picture: what the person sees in the editor's own view, with
+its camera (`FrameSubject`, `SetCamera -Yaw -Pitch -Distance -Target`, `GetCamera`). It takes the editor that is in front,
+at the panel's size, with the camera's globe in the middle. `-Panel Graph` gives the graph, no `-Panel` the whole window.
+
+### The surface: the project's materials
+
+A material of the file is a plain colour (its `Finish` line) unless its `Path` names one of the project's own materials;
+then the model wears that material with its textures, and `Size` says how many metres one repeat of the texture covers.
+
+```
+xeditorcli stool\PartsMaterials
+```
+
+lists the file's materials and what each wears now, and then every material of the project that a `Path` can name. Take a
+name from that list as it is written. A name the project has twice cannot be named. When the list is empty, the project has
+no material of its own yet and plain colours are all there is: say so to the person, who can make one in the editor.
 
 ## 5. Change it
 

@@ -34,8 +34,10 @@ then complains about what should have been in it. `Parts`, `Param`, `Material` a
 ## Formulas
 
 Every text in `Size`, `Pos`, `Rot`, `Point`, `R`, `Y`, `Count`, `Step`, `Turn` and in an Arg's `Value` is a formula: numbers,
-parameter names, `+ - * /`, brackets, and `min(a, b)`, `max(a, b)`, `over(a, b)`, `abs(a)`, `floor(a)`, `round(a)`, `sqrt(a)`, `sin(a)`, `cos(a)`,
-`tan(a)` and `atan2(y, x)`. Angles are in degrees, going in and coming out. Example: `"height - top/2"`.
+parameter names, `+ - * /`, brackets, and `min(a, b)`, `max(a, b)`, `over(a, b)`, `mod(a, b)`, `rand(a)`, `abs(a)`, `floor(a)`, `round(a)`, `sqrt(a)`, `sin(a)`, `cos(a)`,
+`tan(a)` and `atan2(y, x)`. `mod(a, b)` is what is left of a after whole b's (`mod(i, 2)` is 0 1 0 1 for the copies of a
+Repeat). `rand(a)` is a number from 0 to 1 that looks like chance and is the same every time for the same a: `rand(i)`
+gives each copy its own, `rand(i + 100)` another one for the same copy. Angles are in degrees, going in and coming out. Example: `"height - top/2"`.
 A formula may start with a minus. There are no comparisons but one: `over(a, b)` is 1 when a is more than b, and 0
 otherwise. "A third pair of legs when the bench is longer than 1.6 m" is a count of `"2 + over(length, 1.6)"`. These names cannot be used for a parameter or a value, and neither can `i` and `k` (the numbers of a copy, see Repeat and Groups).
 
@@ -46,7 +48,7 @@ any number between Min and Max, also 4.5: a parameter that counts things needs `
 ## A part
 
 - `Name`: your name for it. Names are used by `On`, `Arg` and `Repeat`.
-- `Shape`: one of the eight below.
+- `Shape`: one of the nine below.
 - `Size`: the part's own width (X), height (Y) and depth (Z), before it is turned.
 - `Pos`: where its centre is.
 - `Rot`: degrees it is turned round X, then round Y, then round Z, about its own centre. `"0" "0" "0"` for none.
@@ -71,11 +73,12 @@ any number between Min and Max, also 4.5: a parameter that counts things needs `
 |---|---|---|
 | `box` | width, height, depth | `bevel`: metres cut off every edge at 45 degrees, so the edge catches the light (default 0, none) |
 | `wedge` | width, height, depth | `top`: the top's width (X) as a part of the bottom's, 0 to 1. The default 0 makes a ridge along Z, like a roof; 0.5 a trapezoid. The depth is not changed |
-| `cyl` | a cylinder standing on Y: its width (X), its height, its depth (Z) | `sides` (default 16), `top`: the top's width as a part of the bottom's, 0 to 1 (0 makes a cone, 0.5 a taper). `bevel`: metres cut off the two rims at 45 degrees |
+| `cyl` | a cylinder standing on Y: its width (X), its height, its depth (Z) | `sides` (default 16), `top`: the top's width as a part of the bottom's, 0 to 1 (0 makes a cone, 0.5 a taper). `bevel`: metres cut off the two rims at 45 degrees. `hole`: the width of a hole through it from top to bottom, as a part of the outer width, 0 to 0.98: a pipe, a wheel's rim, a round wall. `sweep`: degrees, under 360 for a part of the turn only: a piece of cake, or with `hole` a box bent round (a sill on a round wall, one stone of a well) |
 | `sphere` | its three widths | `sides` (default 16) |
 | `ring` | a ring lying flat (its hole points up): its outer width (X), the thickness of its round bar, its outer depth (Z) | `sides` (default 24), `section`: the sides of the bar's own round section (default 8) |
 | `lathe` | the box the turned shape fills: width, height, depth | `profile` (required): the name of an outline. `sides` (default 24). `sweep`: degrees, under 360 for a part of a turn |
-| `tube` | its thickness, then `"0" "0"` | `path` (required): the name of a path. `bend`: the radius corners are rounded with, 0 for sharp. `sides` (default 12) |
+| `plate` | width, height, thickness (Z) | `profile` (required): the name of an outline in the Profile record. The outline is drawn on the plate's face and pushed through its thickness: a gable, an arch, a bracket, a letter |
+| `tube` | its thickness, then `"0" "0"` | `path` (required): the name of a path. `bend`: the radius corners are rounded with, 0 for sharp. `sides` (default 12). `taper`: the thickness at the far end as a part of the thickness at the start (0.5 ends half as thick; default 1). `turn`: degrees the section is turned round the tube |
 | `use` | `"0" "0" "0"`: the used model has its own size | `file` (required): another parts file. Every other Arg sets one input of that file. See "Using another parts file as a part" |
 
 Every shape also has the Arg `if`: the part is only there when the formula is not 0 (for a part that a parameter switches on).
@@ -96,12 +99,54 @@ bottom of `Size`) to 1 (the top). List the points from the bottom to the top, go
 flare). An open shape gets its inside by itself, so that one can look into it; its wall is 2 mm thin, and it costs its
 triangles twice.
 
+**A hole and a sweep in a `cyl`.** The hole is as round as the cyl and has straight walls, also when `top` makes the outside
+lean; it must be narrower than the top. A sweep starts on the part's +X side and goes toward +Z (seen from above: clockwise
+when +Z is drawn downward); `Rot` Y or a Repeat's `Turn` put it anywhere. Both ends of a part of a turn are flat and
+closed, so such a part can be cut. A cyl with a hole or a sweep cannot itself cut. Example, a well of 7 stones on a ring:
+
+```
+  "ring"    "cyl"   "1" "0.1" "1"     "0" "0.05" "0"   "0" "0" "0"            "-"  "floor"  "stone"
+  "stone"   "cyl"   "1" "0.2" "1"     "0" "0.2" "0"    "0" "0" "0"            "-"  "ring"   "stone"
+...
+  "ring"    "hole"   "0.8"
+  "stone"   "hole"   "0.8"
+  "stone"   "sweep"  "360/7 - 4"
+  "stone"   "bevel"  "0.01"
+...
+  "stone"   "7"      "0" "0" "0"      "360/7"
+```
+
+**A plate's outline** uses the Profile record as a `lathe` does, read another way: `R` goes across the plate's width, 0 its
+left edge (-X) and 1 its right edge, `Y` from its bottom (0) to its top (1). The points go round the plate once, in either
+direction, each joined to the next and the last to the first; 3 to 256 points; the outline must not cross itself. The plate
+stands in the X Y plane and is as thick as `Size` Z; `Rot` lays it down or turns it. It is closed, so it can be cut (a window
+in a gable), and it cannot itself cut. A house's gable, 0.6 wide and 0.8 high:
+
+```
+[ Profile : 5 ]
+{ Name:s   R:s     Y:s }
+  "gable"  "0"     "0"
+  "gable"  "1"     "0"
+  "gable"  "1"     "0.6"
+  "gable"  "0.5"   "1"
+  "gable"  "0"     "0.6"
+...
+  "end"    "plate"  "0.6" "0.8" "0.05"   "2" "0.4" "0"   "0" "0" "0"   "-"  "floor"  "wood"
+...
+  "end"    "profile"  "gable"
+```
+
+**A tube that tapers, a square beam.** `taper` 0.5 makes the far end (the path's last point) half as thick as the start, evenly
+along the way; the path's points stay the middle of the tube, so a tapering tube lying on the floor rises off it toward its thin
+end. `sides` 4 makes a square section, measured across its corners: a beam 0.1 thick has sides of 0.071. `turn` 45 lays that
+square flat for a path that runs level or straight up.
+
 **A tube's path** is a list of points in metres, measured from the part's `Pos`. The tube runs through them in order. Its two
 ends are flat, cut square to the tube exactly at the first and the last point. With `bend` b, a corner is replaced by an arc
 of radius b in six pieces; for a 90 degree corner the arc starts b before the corner and ends b after it. Rot and a Repeat's
 Turn turn the whole path with the part.
 
-**Triangles.** box 12; wedge 8 to 12; cyl 4 x sides; sphere about sides x sides; ring 2 x sides x section; lathe 2 x sides for
+**Triangles.** box 12; wedge 8 to 12; cyl 4 x sides (8 x sides with a hole); plate 4 x its points; sphere about sides x sides; ring 2 x sides x section; lathe 2 x sides for
 each stretch of its outline; tube 2 x sides for each stretch (a rounded corner is six) plus 2 x sides for the ends. The checker
 prints the total.
 
@@ -120,7 +165,7 @@ A part with the Arg `cuts` is not drawn. It is taken out of the parts its `Value
   "window"  "cuts"  "wall"
 ```
 
-- **What can cut:** a `box`, a `wedge`, a `cyl` or a `sphere`. An L-shaped opening is two of them.
+- **What can cut:** a `box`, a `wedge`, a `cyl` (without `hole` and `sweep`) or a `sphere`. An L-shaped opening is two of them.
 - **What can be cut:** any part that is closed. A `lathe` whose outline does not end on the axis is open and is refused.
 - **Several:** write several names in `Value`, separated by spaces. A cutter with `Mirror` or a `Repeat` is taken out once
   for each of its copies, and out of every copy of the named part: a row of windows is one line and a Repeat.
@@ -143,6 +188,7 @@ What the checker says:
 | "makes a hollow inside 'wall' that nobody can see" | The cutter is wholly inside. Make it reach a face, or take it away |
 | "takes all of 'wall' away: nothing of it is left" | The cutter covers the whole part |
 | "a ring cannot take away (Arg cuts); a box, a wedge, a cyl and a sphere can" | Use one of the four |
+| "taking it out of 'rim' is more work than one check may take" | One check has an allowance of work (20 seconds, or millions of pieces), so that no file can hold the editor up. Fewer copies of the cutter, fewer cuts in one part, or fewer `sides` on what is round |
 
 Not there yet: a tube that is cut keeps its collision uncut, and a round cutter leaves a square opening in the collision,
 a little larger than the round one seen.
@@ -193,7 +239,9 @@ click on any part of the used model picks that line. When the used file is saved
 
 A line in `Repeat` replaces a part by `Count` copies. Copy number i (0, 1, 2, ...) is moved by i times `Step`, and then
 turned i times `Turn` degrees round the Y axis that goes through the model's origin (X = 0, Z = 0); a turned copy also faces
-the new way. So `Step` alone makes a row, and `Turn` alone, with the part placed away from the centre, makes a ring. `Count` must
+the new way. So `Step` alone makes a row, and `Turn` alone, with the part placed away from the centre, makes a ring. A positive `Turn`
+carries a part that stands at +Z toward +X. The ring is always round the upright Y axis: for copies round another axis (the
+spokes of a standing wheel) leave `Turn` at 0 and write `i` into Pos and Rot with `sin` and `cos`. `Count` must
 come out a whole number: use `floor(...)` or `round(...)`. A part has at most one Repeat line; Mirror is applied after it.
 Copies are named `name.0`, `name.1`, ... in one list: the repeated ones first, then their mirrored ones.
 
@@ -306,6 +354,8 @@ their own that turns with them. The checker prints them when asked (`--colliders
 1. Every formula can be worked out, every size is above 0, every name exists, every parameter is inside its Min and Max.
 2. Every `On` statement is true.
 3. Nothing floats: every part touches the floor, or touches a part that (through others) reaches the floor. Nothing goes below the floor.
+   A thing that hangs (a lantern on a chain, a sign) is made standing: its lowest part on the floor, its ring or hook at the top.
+   Where it hangs is decided when it is placed in a level.
 4. No part lies completely inside a box, also a box that is turned (a vent placed inside a door instead of on it). Only a
    solid box hides: what stands inside a see-through box is seen (a handle in a glass case), so that is good.
 5. The whole measures what the `Parts` record promises, within 5 mm, and has no more triangles than its budget.
@@ -318,6 +368,9 @@ it visibly misses its neighbour by a little: work its numbers out, do not rely o
 When the file is GOOD the checker lists every part with the box it fills (x, y, z from - to), so you can see where things ended up.
 
 ## An example
+
+This one is an **older file, version 2**: it shows a lathe, a tube and a Repeat, and its `Param` and `Material` records
+lack the columns a version 4 file must have. Do not start a new file from it; start from the version 4 file after it.
 
 ```
 // A small round garden table with a parasol pole. Metres, Y is up, the floor is Y = 0.
@@ -493,7 +546,7 @@ wood grain may want 0.5, large paving 2. Versions 1 and 2 have no such column an
 or with a size that is not more than 0, is refused in words that say so.
 
 **Write new files as version 4**: with the `Step` column in `Param`, the `Size` column in `Material` (1 when in doubt) and,
-when there is a `Finish` record, its `Glow` and `Opacity` columns. The long example above is an older, version 2 file.
+when there is a `Finish` record, its `Glow` and `Opacity` columns. The garden table under "An example" is an older, version 2 file; the garden bench after it is version 4.
 
 Version 4 added the `Glow` and `Opacity` columns to `Finish`. Versions 1 to 3 have no such columns: nothing glows and everything is solid. A version 4 file whose Finish lacks the
 two columns, or has a number outside its range, is refused in words that say so. A file without a Finish record needs no
