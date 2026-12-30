@@ -59,7 +59,9 @@ namespace xgeom_static_editor
             bool        m_bHover = false;       // the mouse was over a dot that can be dragged when the picture was last drawn
             std::size_t m_iPart  = 0;
             float       m_Size0  = 0;           // the size when the drag began
-            float       m_Rate   = 0.5f;        // how far the face moves for a metre of size (0.5: it grows to both sides; 1: its other face stays)
+            float       m_Rate   = 0.5f;        // how far the held face moves for a metre of size (0.5: it grows to both sides; 1: its other face stays)
+            std::string m_SidesFor;             // the part and the file's time m_Plus was measured for
+            float       m_Plus[3] = { 0.5f, 0.5f, 0.5f };      // for each size, how far the + face moves for a metre of it (the - face: that less 1, the other way)
             ImVec2      m_Start  = {};          // the mouse when the drag began
             ImVec2      m_PerMetre = {};        // the picture's pixels for a metre along the size, at the face
             bool        m_bShown[3] = {};       // what was last drawn, for PartsHandles: is the dot there, where (0..1 of the picture), what it says
@@ -541,12 +543,38 @@ namespace xgeom_static_editor
                 Out = ImVec2(Min.x + (C.m_X / C.m_W * 0.5f + 0.5f) * Size.x, Min.y + (C.m_Y / C.m_W * 0.5f + 0.5f) * Size.y);
                 return true;
             };
-            auto Face = [](const xparts::solid& S, int a, float Out = 0.0f)
+            auto Face = [](const xparts::solid& S, int a, float Side, float Out = 0.0f)      // Side +1: the face its axis points at; -1: the one behind
             {
                 const auto& B = S.m_Boxes[0]; xparts::vec3 F = B.m_C;
-                for (int c = 0; c < 3; ++c) F[c] += B.m_Axis[a][c] * (B.m_Half[a] + Out);
+                for (int c = 0; c < 3; ++c) F[c] += Side * B.m_Axis[a][c] * (B.m_Half[a] + Out);
                 return F;
             };
+            // Which face moves when a size changes is measured once for a picked part: the model is made with the size's input a little
+            // further, and the + face looked at again. A board placed by its middle grows to both sides (0.5); one that hangs from
+            // its upper side grows downwards (0), and its dot then sits on the lower face.
+            if (const auto Key = std::format("{}|{}", m_Picked, m_Time.time_since_epoch().count()); H.m_SidesFor != Key && H.m_Axis < 0)
+            {
+                H.m_SidesFor = Key;
+                for (int a = 0; a < 3; ++a)
+                {
+                    H.m_Plus[a] = 0.5f;
+                    const auto Hd = xparts::SizeHandle(m_Source, iPart, a, Sliders);
+                    if (!Hd.m_bDrag) continue;
+                    auto Tried = Sliders; std::string Unused;
+                    const float Span = Hd.m_High - Hd.m_Low;
+                    if (!xparts::DragSize(m_Source, iPart, a, Hd.m_Size + (Hd.m_Size + 0.1f * Span <= Hd.m_High ? 0.1f : -0.1f) * Span, Tried, Unused)) continue;
+                    const auto There = xparts::Evaluate(m_Source, Tried);
+                    const auto Hd2   = xparts::SizeHandle(m_Source, iPart, a, Tried);
+                    if (std::abs(Hd2.m_Size - Hd.m_Size) <= 1.0e-5f) continue;
+                    for (auto* pList : { &There.m_Solids, &There.m_Cutters }) for (auto& S : *pList) if (S.m_Name == pSolid->m_Name && !S.m_Boxes.empty())
+                    {
+                        const auto F0 = Face(*pSolid, a, 1.0f), F1 = Face(S, a, 1.0f); const auto& Ax = pSolid->m_Boxes[0].m_Axis[a];
+                        H.m_Plus[a] = ((F1[0] - F0[0]) * Ax[0] + (F1[1] - F0[1]) * Ax[1] + (F1[2] - F0[2]) * Ax[2]) / (Hd2.m_Size - Hd.m_Size);
+                    }
+                }
+            }
+            auto SideOf = [&](int a) { return H.m_Plus[a] >= 0.5f ? 1.0f : -1.0f; };                      // the face that moves more carries the dot
+            auto RateOf = [&](int a) { return std::max(0.05f, H.m_Plus[a] >= 0.5f ? H.m_Plus[a] : 1.0f - H.m_Plus[a]); };
 
             change Result = change::none;
             const ImVec2 Mouse = ImGui::GetMousePos();
@@ -591,7 +619,7 @@ namespace xgeom_static_editor
             if (pNow) for (int a = 0; a < 3; ++a)
             {
                 ImVec2 At;
-                if (!OnScreen(Face(*pNow, a), At)) continue;
+                if (!OnScreen(Face(*pNow, a, SideOf(a)), At)) continue;
                 const auto Hd = xparts::SizeHandle(m_Source, iPart, a, Sliders);
                 const bool bHeld = H.m_Axis == a;
                 const bool bNear = bOver && (Mouse.x - At.x) * (Mouse.x - At.x) + (Mouse.y - At.y) * (Mouse.y - At.y) <= 81.0f;
@@ -608,25 +636,11 @@ namespace xgeom_static_editor
                 if (!Hd.m_bDrag) continue;
                 H.m_bHover = true;
                 if (!ImGui::IsMouseClicked(ImGuiMouseButton_Left)) continue;
-                // A drag begins. How far the face moves for a metre of size is measured once: the model is made with the input a little
-                // further, and the face looked at again (a board on the floor grows upwards, one placed by its middle to both sides).
-                H.m_Axis = a; H.m_iPart = iPart; H.m_Size0 = Hd.m_Size; H.m_Start = Mouse; H.m_Rate = 0.5f; H.m_Said = Hd.m_Words;
+                // A drag begins
+                H.m_Axis = a; H.m_iPart = iPart; H.m_Size0 = Hd.m_Size; H.m_Start = Mouse; H.m_Rate = RateOf(a); H.m_Said = Hd.m_Words;
                 m_Before = Snapshot();
                 ImVec2 Further;
-                H.m_PerMetre = OnScreen(Face(*pNow, a, 0.1f), Further) ? ImVec2((Further.x - At.x) * 10.0f, (Further.y - At.y) * 10.0f) : ImVec2(0, 0);
-                auto Tried = Sliders; std::string Unused;
-                const float Span = Hd.m_High - Hd.m_Low;
-                if (xparts::DragSize(m_Source, iPart, a, Hd.m_Size + (Hd.m_Size + 0.1f * Span <= Hd.m_High ? 0.1f : -0.1f) * Span, Tried, Unused))
-                {
-                    const auto There = xparts::Evaluate(m_Source, Tried);
-                    const auto Hd2   = xparts::SizeHandle(m_Source, iPart, a, Tried);
-                    for (auto* pList : { &There.m_Solids, &There.m_Cutters }) for (auto& S : *pList) if (S.m_Name == pNow->m_Name && !S.m_Boxes.empty() && std::abs(Hd2.m_Size - Hd.m_Size) > 1.0e-5f)
-                    {
-                        const auto F0 = Face(*pNow, a), F1 = Face(S, a); const auto& Ax = pNow->m_Boxes[0].m_Axis[a];
-                        const float Rate = ((F1[0] - F0[0]) * Ax[0] + (F1[1] - F0[1]) * Ax[1] + (F1[2] - F0[2]) * Ax[2]) / (Hd2.m_Size - Hd.m_Size);
-                        if (std::abs(Rate) > 0.05f) H.m_Rate = Rate;
-                    }
-                }
+                H.m_PerMetre = OnScreen(Face(*pNow, a, SideOf(a), 0.1f), Further) ? ImVec2((Further.x - At.x) * 10.0f, (Further.y - At.y) * 10.0f) : ImVec2(0, 0);
             }
             DL.PopClipRect();
             return Result;
