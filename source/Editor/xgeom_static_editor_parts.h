@@ -51,6 +51,27 @@ namespace xgeom_static_editor
         bool                            m_bWhole = false;
         std::string                     m_CollisionSig, m_CollisionText, m_CollisionLeft;      // what Collision() worked out, and for which sliders
 
+        // The handles of the picked part: one dot on a face for each of its three sizes. A drag of a dot does what the slider of the
+        // size's one input does (xparts::DragSize); a size with several inputs or none has a hollow dot that says what drives it.
+        struct handles
+        {
+            int         m_Axis   = -1;          // the size a hand is on (-1: none)
+            bool        m_bHover = false;       // the mouse was over a dot that can be dragged when the picture was last drawn
+            std::size_t m_iPart  = 0;
+            float       m_Size0  = 0;           // the size when the drag began
+            float       m_Rate   = 0.5f;        // how far the face moves for a metre of size (0.5: it grows to both sides; 1: its other face stays)
+            ImVec2      m_Start  = {};          // the mouse when the drag began
+            ImVec2      m_PerMetre = {};        // the picture's pixels for a metre along the size, at the face
+            bool        m_bShown[3] = {};       // what was last drawn, for PartsHandles: is the dot there, where (0..1 of the picture), what it says
+            bool        m_bDrag[3]  = {};
+            ImVec2      m_At[3]     = {};
+            std::string m_Words[3];
+            std::string m_Said;                 // what the last drag did
+            ImVec2      m_Mouse  = {};          // where the mouse was when the picture was last drawn (0..1 of the picture), and whether it counted as over it
+            bool        m_bOver  = false;
+        }                               m_Handle;
+        bool HandleBusy() const noexcept { return m_Handle.m_Axis >= 0 || m_Handle.m_bHover; }
+
         // The quick picture, kept until the view or the model changes
         struct picture
         {
@@ -195,7 +216,7 @@ namespace xgeom_static_editor
         // This is what starts the compile after a drag, after an undo or a redo and after a typed SetPartsParameter alike.
         bool WantsCompile(const xgeom_static::descriptor& Desc) noexcept
         {
-            if (!m_bLive || m_bHeld || !m_Live.m_Errors.empty()) return false;      // a model the checks refuse is not sent to the compiler: its lines say why
+            if (!m_bLive || m_bHeld || m_Handle.m_Axis >= 0 || !m_Live.m_Errors.empty()) return false;      // a model the checks refuse is not sent to the compiler: its lines say why
             const auto Now = Sig(Desc);
             if (Now == m_CompiledSig || Now == m_PendingSig || Now == m_AskedSig) return false;
             m_AskedSig = Now;
@@ -489,6 +510,138 @@ namespace xgeom_static_editor
             }
             DL.Flags = Flags;
             DL.PopClipRect();
+        }
+
+        // The handles of the picked part, over the picture. -> what the slider rows return: moved while a dot is dragged (the
+        // descriptor has the new value), let_go when it is released (m_Before, m_EditName and m_EditValue say what to make of it).
+        change DrawHandles(ImDrawList& DL, xgeom_static::descriptor& Desc, const xmath::fmat4& W2C, const xmath::fmat4& L2W, const ImVec2& Min, const ImVec2& Size, const std::function<std::string()>& Snapshot) noexcept
+        {
+            auto& H = m_Handle;
+            for (int a = 0; a < 3; ++a) { H.m_bShown[a] = false; H.m_bDrag[a] = false; H.m_Words[a].clear(); }
+            H.m_bHover = false;
+            auto Drop = [&] { H.m_Axis = -1; return change::none; };
+            if (!m_Why.empty() || m_Picked.empty() || Size.x < 2.0f || Size.y < 2.0f) return Drop();
+            // a line that uses another file has no size of its own: its handles are in that file
+            std::size_t iPart = m_Source.m_Parts.size();
+            for (std::size_t i = 0; i < m_Source.m_Parts.size(); ++i) if (m_Source.m_Parts[i].m_Name == m_Picked) { iPart = i; break; }
+            if (iPart == m_Source.m_Parts.size() || m_Source.m_Parts[iPart].m_Shape == "tube") return Drop();
+            const auto& Now = Whole(Desc);
+            const xparts::solid* pSolid = nullptr;
+            for (auto* pList : { &Now.m_Solids, &Now.m_Cutters }) for (auto& S : *pList) if (!pSolid && static_cast<std::size_t>(S.m_iPart) == iPart && !S.m_Boxes.empty()) pSolid = &S;
+            if (!pSolid) return Drop();
+            if (H.m_Axis >= 0 && H.m_iPart != iPart) H.m_Axis = -1;
+
+            std::map<std::string, float> Sliders;
+            for (auto& P : m_Source.m_Params) if (IsChanged(Desc, P)) Sliders[P.m_Name] = ValueOf(Desc, P);
+            auto OnScreen = [&](const xparts::vec3& V, ImVec2& Out)
+            {
+                const xmath::fvec4 Pw = L2W * xmath::fvec4{ V[0], V[1], V[2], 1.0f };
+                const xmath::fvec4 C  = W2C * xmath::fvec4{ Pw.m_X, Pw.m_Y, Pw.m_Z, 1.0f };
+                if (C.m_W < 1.0e-3f) return false;
+                Out = ImVec2(Min.x + (C.m_X / C.m_W * 0.5f + 0.5f) * Size.x, Min.y + (C.m_Y / C.m_W * 0.5f + 0.5f) * Size.y);
+                return true;
+            };
+            auto Face = [](const xparts::solid& S, int a, float Out = 0.0f)
+            {
+                const auto& B = S.m_Boxes[0]; xparts::vec3 F = B.m_C;
+                for (int c = 0; c < 3; ++c) F[c] += B.m_Axis[a][c] * (B.m_Half[a] + Out);
+                return F;
+            };
+
+            change Result = change::none;
+            const ImVec2 Mouse = ImGui::GetMousePos();
+            // (with the flag: the press makes the picture's own button the active item, and a window counts as not hovered then)
+            const bool   bOver = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) || H.m_Axis >= 0;
+            H.m_Mouse = ImVec2((Mouse.x - Min.x) / Size.x, (Mouse.y - Min.y) / Size.y); H.m_bOver = bOver;
+
+            // The drag that is under way
+            if (H.m_Axis >= 0)
+            {
+                const int a = H.m_Axis;
+                const float L2 = H.m_PerMetre.x * H.m_PerMetre.x + H.m_PerMetre.y * H.m_PerMetre.y;
+                const float Along  = L2 > 1.0e-6f ? ((Mouse.x - H.m_Start.x) * H.m_PerMetre.x + (Mouse.y - H.m_Start.y) * H.m_PerMetre.y) / L2 : 0.0f;       // metres the face is asked to move
+                const float Wanted = H.m_Size0 + Along / H.m_Rate;
+                const auto  Was    = Sliders;
+                std::string Words;
+                if (xparts::DragSize(m_Source, iPart, a, Wanted, Sliders, Words))
+                {
+                    H.m_Said = Words;
+                    for (auto& P : m_Source.m_Params) if (auto It = Sliders.find(P.m_Name); It != Sliders.end() && It->second != ValueOf(Desc, P))
+                    {
+                        Set(Desc, P, It->second);
+                        m_EditName = P.m_Name; m_EditValue = It->second; m_bEditToFile = It->second == P.m_Value;
+                        Result = change::moved;
+                    }
+                }
+                ImGui::SetTooltip("%s", H.m_Said.c_str());
+                if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
+                {
+                    const auto Hd = xparts::SizeHandle(m_Source, iPart, a, Sliders);
+                    for (auto& P : m_Source.m_Params) if (P.m_Name == Hd.m_Param) { m_EditName = P.m_Name; m_EditValue = ValueOf(Desc, P); m_bEditToFile = !IsChanged(Desc, P); }
+                    H.m_Axis = -1;
+                    Result = change::let_go;
+                }
+            }
+
+            // The three dots
+            DL.PushClipRect(Min, ImVec2(Min.x + Size.x, Min.y + Size.y), true);
+            const xparts::model& Shown = Result == change::none ? Now : Whole(Desc);        // after a move the dots sit on the new model
+            const xparts::solid* pNow = nullptr;
+            for (auto* pList : { &Shown.m_Solids, &Shown.m_Cutters }) for (auto& S : *pList) if (!pNow && static_cast<std::size_t>(S.m_iPart) == iPart && !S.m_Boxes.empty()) pNow = &S;
+            if (pNow) for (int a = 0; a < 3; ++a)
+            {
+                ImVec2 At;
+                if (!OnScreen(Face(*pNow, a), At)) continue;
+                const auto Hd = xparts::SizeHandle(m_Source, iPart, a, Sliders);
+                const bool bHeld = H.m_Axis == a;
+                const bool bNear = bOver && (Mouse.x - At.x) * (Mouse.x - At.x) + (Mouse.y - At.y) * (Mouse.y - At.y) <= 81.0f;
+                H.m_bShown[a] = true; H.m_bDrag[a] = Hd.m_bDrag; H.m_Words[a] = Hd.m_Words;
+                H.m_At[a] = ImVec2((At.x - Min.x) / Size.x, (At.y - Min.y) / Size.y);
+                if (Hd.m_bDrag)
+                {
+                    DL.AddCircleFilled(At, bHeld || bNear ? 7.5f : 6.0f, bHeld ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 205, 60, 255));
+                    DL.AddCircle(At, bHeld || bNear ? 7.5f : 6.0f, IM_COL32(30, 30, 30, 255), 0, 1.5f);
+                }
+                else DL.AddCircle(At, 5.0f, IM_COL32(190, 190, 190, 220), 0, 1.5f);
+                if (H.m_Axis >= 0 || !bNear) continue;
+                ImGui::SetTooltip("%s", Hd.m_Words.c_str());
+                if (!Hd.m_bDrag) continue;
+                H.m_bHover = true;
+                if (!ImGui::IsMouseClicked(ImGuiMouseButton_Left)) continue;
+                // A drag begins. How far the face moves for a metre of size is measured once: the model is made with the input a little
+                // further, and the face looked at again (a board on the floor grows upwards, one placed by its middle to both sides).
+                H.m_Axis = a; H.m_iPart = iPart; H.m_Size0 = Hd.m_Size; H.m_Start = Mouse; H.m_Rate = 0.5f; H.m_Said = Hd.m_Words;
+                m_Before = Snapshot();
+                ImVec2 Further;
+                H.m_PerMetre = OnScreen(Face(*pNow, a, 0.1f), Further) ? ImVec2((Further.x - At.x) * 10.0f, (Further.y - At.y) * 10.0f) : ImVec2(0, 0);
+                auto Tried = Sliders; std::string Unused;
+                const float Span = Hd.m_High - Hd.m_Low;
+                if (xparts::DragSize(m_Source, iPart, a, Hd.m_Size + (Hd.m_Size + 0.1f * Span <= Hd.m_High ? 0.1f : -0.1f) * Span, Tried, Unused))
+                {
+                    const auto There = xparts::Evaluate(m_Source, Tried);
+                    const auto Hd2   = xparts::SizeHandle(m_Source, iPart, a, Tried);
+                    for (auto* pList : { &There.m_Solids, &There.m_Cutters }) for (auto& S : *pList) if (S.m_Name == pNow->m_Name && !S.m_Boxes.empty() && std::abs(Hd2.m_Size - Hd.m_Size) > 1.0e-5f)
+                    {
+                        const auto F0 = Face(*pNow, a), F1 = Face(S, a); const auto& Ax = pNow->m_Boxes[0].m_Axis[a];
+                        const float Rate = ((F1[0] - F0[0]) * Ax[0] + (F1[1] - F0[1]) * Ax[1] + (F1[2] - F0[2]) * Ax[2]) / (Hd2.m_Size - Hd.m_Size);
+                        if (std::abs(Rate) > 0.05f) H.m_Rate = Rate;
+                    }
+                }
+            }
+            DL.PopClipRect();
+            return Result;
+        }
+
+        // What the handles of the picked part are, as they were last drawn: for a test, and for whoever cannot see the picture
+        std::string HandlesText() const noexcept
+        {
+            if (m_Picked.empty()) return "PartsHandles: no part is picked";
+            std::string Out; const char* const axis[] = { "x", "y", "z" };
+            for (int a = 0; a < 3; ++a) if (m_Handle.m_bShown[a])
+                Out += std::format("{}{}: {} at {:.4f} {:.4f}: {}", Out.empty() ? "" : "\n", axis[a], m_Handle.m_bDrag[a] ? "drag" : "fixed", m_Handle.m_At[a].x, m_Handle.m_At[a].y, m_Handle.m_Words[a]);
+            Out += std::format("\nthe mouse: {:.4f} {:.4f}{}", m_Handle.m_Mouse.x, m_Handle.m_Mouse.y, m_Handle.m_bOver ? "" : ", not over the picture");
+            if (!m_Handle.m_Said.empty()) Out += std::format("\nlast drag: {} (the face moves {:.2f} m for a metre of size)", m_Handle.m_Said, m_Handle.m_Rate);
+            return Out.empty() ? std::format("PartsHandles: '{}' has no handles (a tube, a used file, or the picture is not drawn)", m_Picked) : Out;
         }
 
         // The model as the sliders stand, flat shaded over the preview (the compiled one behind it is dimmed), each material in its own

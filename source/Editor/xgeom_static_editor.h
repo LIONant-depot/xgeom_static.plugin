@@ -329,6 +329,10 @@ namespace xgeom_static_editor
             m_Parts.Sync(std::format(L"{}/{}", xresource_editor::g_LibMgr.m_ProjectPath, Desc.m_ImportAsset));     // asked before the panel was ever drawn: read the file here (it is read once)
             return m_Parts.Mistakes(Desc);
         } };
+        xeditor::lambda_query_cmd m_PartsHandles{ m_Undo, "PartsHandles", "The handles of the picked part as the picture last drew them: for each size whether it can be dragged, where its dot is (0 to 1 across and down the picture) and what it says. Usage: PartsHandles", [this]() -> std::string
+        {
+            return m_Parts.HandlesText();
+        } };
         xeditor::lambda_query_cmd m_PartsCollision{ m_Undo, "PartsCollision", "The collision shapes the model of a parts file would get as the sliders stand, and the parts that get none. Usage: PartsCollision", [this]() -> std::string
         {
             if (!m_Document.m_pDescriptor) return "PartsCollision: nothing loaded";
@@ -559,6 +563,12 @@ namespace xgeom_static_editor
                 if (m_Parts.WantsCompile(Desc)) (void)m_Undo.Query("Compile");     // the sliders stand somewhere else than the compiled model and nobody holds one
                 return;
             }
+            AfterPartsChange(Change);
+        }
+
+        // A slider moved or was let go, in its row or by a handle in the picture
+        void AfterPartsChange(parts_panel::change Change) noexcept
+        {
             m_Document.m_bDirty = true;
             if (Change != parts_panel::change::let_go) return;
 
@@ -673,7 +683,7 @@ namespace xgeom_static_editor
                                                      , xeditor::transform_gizmo::TargetOf(static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_PreTranslation));
             if (bGizmo) ImGui::Dummy(Avail);
             else        ImGui::InvisibleButton("##GeomPreviewCanvas", Avail, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
-            if (!xeditor::transform_gizmo::Dragging())
+            if (!xeditor::transform_gizmo::Dragging() && !m_Parts.HandleBusy())      // (a hand on a part's handle, or the mouse over one: the press must not turn the view)
             {
                 xeditor::PreviewGestures();
                 m_Preview.HandleInput();
@@ -736,10 +746,13 @@ namespace xgeom_static_editor
                 auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
                 m_PartsPicture = Avail;
                 const ImVec2 Mouse = ImGui::GetMousePos();
-                if (ImGui::IsWindowHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && ImGui::GetIO().MouseDragMaxDistanceSqr[0] < 16.0f
+                if (ImGui::IsWindowHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && ImGui::GetIO().MouseDragMaxDistanceSqr[0] < 16.0f && !m_Parts.HandleBusy()
                     && Mouse.x >= Min.x && Mouse.y >= Min.y && Mouse.x < Min.x + Avail.x && Mouse.y < Min.y + Avail.y)
                     m_Parts.Pick(Desc, m_Preview.m_Settings.m_View.getW2C(), m_Preview.m_Settings.m_View.getPosition(), PartsL2W(), Avail, ImVec2(Mouse.x - Min.x, Mouse.y - Min.y));
                 m_Parts.DrawPicked(*ImGui::GetWindowDrawList(), Desc, m_Preview.m_Settings.m_View.getW2C(), m_Preview.m_Settings.m_View.getPosition(), PartsL2W(), Min, Avail);
+                // the picked part's handles: a drag of one is a slider moved, and is made into the same command when it is let go
+                if (const auto Change = m_Parts.DrawHandles(*ImGui::GetWindowDrawList(), Desc, m_Preview.m_Settings.m_View.getW2C(), PartsL2W(), Min, Avail, [this] { return m_Document.Snapshot(); });
+                    Change != parts_panel::change::none) AfterPartsChange(Change);       // (Desc is not valid past this)
             }
             {   // the human scale reference: 1.8 m beside the mesh as drawn (the Scale being edited)
                 xmath::fvec3 BoxMin = pGeom->m_BBox.m_Min, BoxMax = pGeom->m_BBox.m_Max;

@@ -172,7 +172,7 @@ namespace xparts
     {
         inline bool Reserved( const std::string& N )
         {
-            for( auto p : { "min", "max", "over", "abs", "floor", "round", "sin", "cos", "tan", "sqrt", "atan2", "i" } ) if( N == p ) return true;
+            for( auto p : { "min", "max", "over", "abs", "floor", "round", "sin", "cos", "tan", "sqrt", "atan2", "i", "k" } ) if( N == p ) return true;
             return N.empty();
         }
         struct eval
@@ -236,6 +236,7 @@ namespace xparts
                     }
                     if( auto It = m_Values.find( Name ); It != m_Values.end() ) return It->second;
                     if( Name == "i" ) { if( m_Error.empty() ) m_Error = "'i' (the number of the copy) can be used in a part's Pos and Rot only"; return 0; }
+                    if( Name == "k" ) { if( m_Error.empty() ) m_Error = "'k' (the number of the group's copy) can be used in a part that is in a group only: in its Size, Pos, Rot and Arg lines"; return 0; }
                     if( m_Error.empty() ) m_Error = "'" + Name + "' is not a parameter";
                     return 0;
                 }
@@ -1195,11 +1196,26 @@ namespace xparts
 
         std::map<std::string, std::vector<int>> ByPart;         // a part's name -> its solids
 
+        // A part that is in a group is made once for each copy of the group, and k is that copy's number: its Size, its Pos, its
+        // Rot and its Args may use it, so the copies of a group can differ (each step of a stair, each shelf of a case).
+        static const std::vector<gcopy> one_v{ { { 0, 0, 0 }, 0 } };
+        std::vector<std::array<std::size_t, 2>> Passes;        // a part, and which copy of its group
         for( std::size_t iPart = 0; iPart < S.m_Parts.size(); ++iPart )
+        {
+            const auto It = GroupOf.find( S.m_Parts[iPart].m_Name );
+            for( std::size_t k = 0; k < ( It == GroupOf.end() ? std::size_t( 1 ) : It->second.size() ); ++k ) Passes.push_back( { iPart, k } );
+        }
+        std::size_t nBadBefore = 0, nNamed = 0;
+        for( const auto [iPart, iPass] : Passes )
         {
             const auto& P = S.m_Parts[iPart];
             if( !PartIndex.count( P.m_Name ) || PartIndex[P.m_Name] != int(iPart) ) continue;
             ByPart[P.m_Name];
+            const bool inGroup = GroupOf.count( P.m_Name ) != 0;
+            const auto& GCopies = inGroup ? GroupOf[P.m_Name] : one_v;
+            if( iPass == 0 ) { nBadBefore = M.m_Errors.size(); nNamed = 0; }
+            else if( M.m_Errors.size() != nBadBefore ) continue;        // what is wrong with it was said for its first copy
+            Values.erase( "k" ); if( inGroup ) Values["k"] = float( iPass );
             const std::string Where = std::format( "part '{}'", P.m_Name );
             bool Ok = true;
 
@@ -1432,14 +1448,12 @@ namespace xparts
             }
             if( !Ok ) continue;
 
-            static const std::vector<gcopy> one_v{ { { 0, 0, 0 }, 0 } };
-            const auto& GCopies = GroupOf.count( P.m_Name ) ? GroupOf[P.m_Name] : one_v;
             const std::size_t nAll = Copies.size() * GCopies.size();
-            for( std::size_t iAll = 0; iAll < nAll; ++iAll )
+            for( std::size_t iCopy = 0; iCopy < Copies.size(); ++iCopy )
             {
-                const auto& C = Copies[iAll % Copies.size()];
-                const auto& G = GCopies[iAll / Copies.size()];
-                const std::size_t i = iAll;
+                const auto& C = Copies[iCopy];
+                const auto& G = GCopies[iPass];
+                const std::size_t i = nNamed++;
                 solid So;
                 So.m_Name       = nAll == 1 ? P.m_Name : std::format( "{}.{}", P.m_Name, i );
                 So.m_iPart      = int(iPart);
@@ -1500,6 +1514,7 @@ namespace xparts
                 M.m_Solids.push_back( std::move( So ) );
             }
         }
+        Values.erase( "k" );
         if( S.m_Parts.empty() ) Bad( "the model has no parts" );
         else if( M.m_Solids.empty() && M.m_Errors.empty() ) Bad( M.m_Cutters.empty() ? "every part is switched off, so the model is empty" : "every part that is there takes away (Arg cuts), so the model is empty" );
 
@@ -1916,6 +1931,121 @@ namespace xparts
         }
         for( auto& Pa : S.m_Params ) if( Names.count( Pa.m_Name ) ) Out.insert( Pa.m_Name );
         return Out;
+    }
+
+    //----------------------------------------------------------------------------------------------
+    // A HANDLE: one size of a part, dragged in the picture. It does what a slider does and nothing more: it changes the one
+    // input the size comes from, and the formula stays as it is written. A size that comes from several inputs, or from none,
+    // cannot be dragged, and the handle says what drives it. Nothing is saved for a handle: it is worked out from the file as
+    // it stands, so there is no new kind of thing in the file.
+    //----------------------------------------------------------------------------------------------
+    struct handle
+    {
+        bool                        m_bDrag = false;        // a drag changes m_Param
+        std::string                 m_Param;                // the one input the size comes from
+        std::vector<std::string>    m_Drivers;              // every input the size comes from, in the file's order
+        std::string                 m_Formula;              // the size as it is written
+        float                       m_Size = 0;             // what it comes to now
+        float                       m_Low = 0, m_High = 0;  // the smallest and the largest size a drag can reach
+        std::string                 m_Words;                // what the handle says
+    };
+
+    namespace details
+    {
+        /// What a formula comes to with the sliders as they stand. k is 0: of a group, the first copy is the one that is asked.
+        // NoStep: one input taken as it is given, between its steps (for the search of a drag).
+        inline bool FormulaAt( const source& S, const std::string& Text, const std::map<std::string, float>& Sliders, float& Out, const std::string& NoStep = {} )
+        {
+            std::map<std::string, float> Values; std::string Why;
+            for( auto& P : S.m_Params ) { const auto It = Sliders.find( P.m_Name ); Values[P.m_Name] = It == Sliders.end() ? P.m_Value : P.m_Name == NoStep ? It->second : Snap( P, It->second ); }
+            for( auto& V : S.m_Values ) { float v = 0; if( !Formula( V.m_Formula, Values, v, Why ) ) return false; Values[V.m_Name] = v; }
+            Values.emplace( "k", 0.0f );
+            return Formula( Text, Values, Out, Why );
+        }
+    }
+
+    inline handle SizeHandle( const source& S, std::size_t iPart, int Axis, const std::map<std::string, float>& Sliders = {} )
+    {
+        handle H;
+        if( iPart >= S.m_Parts.size() || Axis < 0 || Axis > 2 ) { H.m_Words = "there is no such size"; return H; }
+        const auto& P = S.m_Parts[iPart];
+        H.m_Formula = P.m_Size[std::size_t( Axis )];
+        if( !details::FormulaAt( S, H.m_Formula, Sliders, H.m_Size ) ) { H.m_Words = std::format( "the size \"{}\" cannot be worked out as the file stands", H.m_Formula ); return H; }
+
+        // The inputs it comes from: the names in the formula, and in the formulas of the values it names
+        std::set<std::string> Names, Seen;
+        auto Take = [&]( const std::string& F )
+        {
+            for( std::size_t i = 0; i < F.size(); )
+            {
+                const auto c = static_cast<unsigned char>( F[i] );
+                if( !( std::isalpha( c ) || c == '_' ) ) { ++i; continue; }
+                std::size_t j = i; while( j < F.size() && ( std::isalnum( static_cast<unsigned char>( F[j] ) ) || F[j] == '_' ) ) ++j;
+                Names.insert( F.substr( i, j - i ) ); i = j;
+            }
+        };
+        Take( H.m_Formula );
+        for( bool More = true; More; )
+        {
+            More = false;
+            for( auto& V : S.m_Values ) if( Names.count( V.m_Name ) && Seen.insert( V.m_Name ).second ) { Take( V.m_Formula ); More = true; }
+        }
+        for( auto& Pa : S.m_Params ) if( Names.count( Pa.m_Name ) ) H.m_Drivers.push_back( Pa.m_Name );
+
+        const char* const axis[] = { "X", "Y", "Z" };
+        if( H.m_Drivers.empty() )
+        {
+            H.m_Words = std::format( "the {} size of '{}' is written as \"{}\": it comes from no input, so there is nothing to drag. Write an input's name there to make it one", axis[Axis], P.m_Name, H.m_Formula );
+            return H;
+        }
+        if( H.m_Drivers.size() > 1 )
+        {
+            std::string L; for( std::size_t i = 0; i < H.m_Drivers.size(); ++i ) L += ( i == 0 ? "" : i + 1 == H.m_Drivers.size() ? " and " : ", " ) + H.m_Drivers[i];
+            H.m_Words = std::format( "the {} size of '{}' is \"{}\", which comes from {}: a handle changes one input, so move their sliders", axis[Axis], P.m_Name, H.m_Formula, L );
+            return H;
+        }
+        H.m_Param = H.m_Drivers[0];
+        const param* pP = nullptr; for( auto& Pa : S.m_Params ) if( Pa.m_Name == H.m_Param ) pP = &Pa;
+        auto L = Sliders; float A = 0, B = 0;
+        L[H.m_Param] = pP->m_Min; const bool GoodA = details::FormulaAt( S, H.m_Formula, L, A );
+        L[H.m_Param] = pP->m_Max; const bool GoodB = details::FormulaAt( S, H.m_Formula, L, B );
+        if( !GoodA || !GoodB || A == B )
+        {
+            H.m_Words = std::format( "the {} size of '{}' is \"{}\", and '{}' does not change it between {} and {}", axis[Axis], P.m_Name, H.m_Formula, H.m_Param, pP->m_Min, pP->m_Max );
+            return H;
+        }
+        H.m_bDrag = true; H.m_Low = std::min( A, B ); H.m_High = std::max( A, B );
+        H.m_Words = H.m_Formula == H.m_Param
+            ? std::format( "drag: this is '{}' ({} to {})", H.m_Param, pP->m_Min, pP->m_Max )
+            : std::format( "drag: this is \"{}\", so the drag changes '{}' ({} to {}) and the formula stays", H.m_Formula, H.m_Param, pP->m_Min, pP->m_Max );
+        return H;
+    }
+
+    // A drag of that size to Wanted metres. -> true: the slider of the handle's input is changed, to the value that brings the size
+    // as near to Wanted as the input's range and step allow. -> false: nothing is changed, and Words says why.
+    inline bool DragSize( const source& S, std::size_t iPart, int Axis, float Wanted, std::map<std::string, float>& Sliders, std::string& Words )
+    {
+        const handle H = SizeHandle( S, iPart, Axis, Sliders );
+        if( !H.m_bDrag ) { Words = H.m_Words; return false; }
+        const param* pP = nullptr; for( auto& Pa : S.m_Params ) if( Pa.m_Name == H.m_Param ) pP = &Pa;
+        auto At = [&]( float v ) { auto L = Sliders; L[H.m_Param] = v; float Out = 0; details::FormulaAt( S, H.m_Formula, L, Out ); return Out; };
+        float Lo = pP->m_Min, Hi = pP->m_Max;
+        const float AtLo = At( Lo ), AtHi = At( Hi ); const bool Rising = AtHi > AtLo;
+        float v = 0;
+        if(      Rising ? Wanted <= AtLo : Wanted >= AtLo ) v = Lo;
+        else if( Rising ? Wanted >= AtHi : Wanted <= AtHi ) v = Hi;
+        else
+        {
+            // looked for without the input's steps, and put on a step afterwards: the nearest step, not the one the search ends at
+            auto Smooth = [&]( float x ) { auto L = Sliders; L[H.m_Param] = x; float Out = 0; details::FormulaAt( S, H.m_Formula, L, Out, H.m_Param ); return Out; };
+            for( int i = 0; i < 40; ++i ) { const float Mid = 0.5f * ( Lo + Hi ); if( ( Smooth( Mid ) < Wanted ) == Rising ) Lo = Mid; else Hi = Mid; }
+            v = 0.5f * ( Lo + Hi );
+        }
+        v = pP->m_Step > 0 ? Snap( *pP, v ) : std::round( v * 10000.0f ) / 10000.0f;       // a tenth of a millimetre: no tail of digits on the slider
+        v = std::min( pP->m_Max, std::max( pP->m_Min, v ) );
+        Sliders[H.m_Param] = v;
+        Words = std::format( "'{}' is now {:g}: the size is {:.3f} m", H.m_Param, v, At( v ) );
+        return true;
     }
 }
 

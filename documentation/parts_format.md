@@ -37,7 +37,7 @@ Every text in `Size`, `Pos`, `Rot`, `Point`, `R`, `Y`, `Count`, `Step`, `Turn` a
 parameter names, `+ - * /`, brackets, and `min(a, b)`, `max(a, b)`, `over(a, b)`, `abs(a)`, `floor(a)`, `round(a)`, `sqrt(a)`, `sin(a)`, `cos(a)`,
 `tan(a)` and `atan2(y, x)`. Angles are in degrees, going in and coming out. Example: `"height - top/2"`.
 A formula may start with a minus. There are no comparisons but one: `over(a, b)` is 1 when a is more than b, and 0
-otherwise. "A third pair of legs when the bench is longer than 1.6 m" is a count of `"2 + over(length, 1.6)"`. These names cannot be used for a parameter or a value, and neither can `i`.
+otherwise. "A third pair of legs when the bench is longer than 1.6 m" is a count of `"2 + over(length, 1.6)"`. These names cannot be used for a parameter or a value, and neither can `i` and `k` (the numbers of a copy, see Repeat and Groups).
 
 **Named values.** A line in `Value` gives a formula a name, so that you write it once: `"n" "round(shelves)"`, then
 `"gap" "(height - 0.2) / (n - 1)"`. A value may use the parameters and the values written above it. A slider can stop on
@@ -218,6 +218,38 @@ k times `Step` and then turned k times `Turn` degrees round the Y axis through t
 of `n` chairs round a table: write one chair at the origin, and a Group line with Pos `"0" "0" "0.85"`, Count `"n"`, Step
 0 and Turn `"360 / n"`. A part can be in one group. The copies of a part in a group are named in one list: all of the first
 thing's copies, then all of the second thing's.
+
+**The number of the group's copy.** In a part that is in a group, a formula may use `k`, the number of the copy of the group:
+0, 1, 2, ... up to Count - 1. It can stand in the part's `Size`, `Pos`, `Rot` and in the `Value` of its Arg lines, so the copies
+of a group can differ: each one smaller, each one turned a little more, one in two left out. A stand of `n` tiers, each
+smaller than the one below, is one box and one Group line:
+
+```
+[ Part : 1 ]
+{ Name:s   Shape:s  Size:sss                             Pos:sss         Rot:sss      Mirror:s  On:s  Material:s }
+  "tier"   "box"    "w - 2*inset*k" "h" "w - 2*inset*k"  "0" "h/2" "0"   "0" "0" "0"  "-"       "-"   "wood"
+
+[ Group : 1 ]
+{ Name:s   Parts:s  Pos:sss      Count:s  Step:sss      Turn:s }
+  "tiers"  "tier"   "0" "0" "0"  "n"      "0" "h" "0"   "0"
+```
+
+- With the Arg `if`, `k` leaves copies out: `"k - 2*floor(k/2)"` is 1 for the copies 1, 3, 5 and 0 for the others.
+- A part whose copies lie on one another needs no `On`: the lowest is on the floor and the check that nothing floats sees the
+  rest. `On "floor"` would ask every copy to be on the floor.
+- `k` is the group's number, `i` is the number of a part's own Repeat. A part with both may use `k` everywhere and `i` in its
+  Pos and Rot.
+- Outside a group `k` is refused. The group's own line (its Pos, Count, Step, Turn) cannot use it.
+- The limit: a change made to one single copy is not kept apart. The copies are made from the one line each time, and
+  another Count renumbers them.
+
+## Dragging a size in the picture
+
+Click a part in the editor's picture: a dot stands on a face for each of its three sizes. A yellow dot can be dragged, and the
+drag moves the slider of the one input that size comes from; the formula in the file stays as you wrote it (`length - 0.04`
+dragged to 1.5 m sets `length` to 1.54). A hollow dot cannot be dragged, and says why when the mouse is on it: the size comes
+from several inputs (it names them), or it is a plain number. To make a size draggable, write one input's name in it. A drag
+is undone like a slider.
 
 ## Hinges: things that open
 
