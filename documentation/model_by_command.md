@@ -109,7 +109,9 @@ xeditorcli CaptureWindow -File "D:\Games\stool.png" -Panel Preview
 
 `-Panel Preview` gives the model's view alone; `-Panel Graph` the graph; without `-Panel` the whole editor window. The
 file is there a second or two after the answer. A negative pitch looks down on the model. Yaw 0 looks at the front (the side of +z); yaw 30 shows the front and
-the right side. `GetCamera` says where the camera is.
+the right side. `GetCamera` says where the camera is. The small globe of three rings in the middle of the picture, with a distance
+written under it, is the camera's target and not a part of the model; so is the grid of the floor and its red and blue
+lines (the x and z axes).
 
 ## 5. Change it
 
