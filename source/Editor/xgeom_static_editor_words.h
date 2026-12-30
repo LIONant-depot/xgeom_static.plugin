@@ -21,6 +21,11 @@ namespace xgeom_static_editor
         xparts_writer::settings m_Settings;
         std::wstring            m_Folder = L"Assets\\Parts";    // where a new model's file is saved, inside the project
         std::wstring            m_Page;                         // the format page the writer gets. Empty: FindPage()
+        char                    m_Text[2048] = {};              // the Words tab: what the person typed
+        char                    m_Name[65]   = {};              // the Words tab: a new model's file name, beside Accept
+        std::string             m_Said;                         // the Words tab: why the last press did nothing
+        std::wstring            m_NumbersFor;                   // the written file the line below was worked out for
+        std::string             m_Numbers;                      // the Words tab: what was written, in numbers ("'stool': 4 parts, 3 sliders")
 
         // The format page: the environment's XLION_PARTS_PAGE, else the plugin's own documentation, looked for upwards from the editor
         static std::wstring FindPage() noexcept
@@ -51,6 +56,64 @@ namespace xgeom_static_editor
         static std::string  Narrow(const std::wstring& W) noexcept { const auto U = std::filesystem::path(W).u8string(); return std::string(U.begin(), U.end()); }
         static std::wstring Wide(const std::string& S) noexcept    { return std::filesystem::path(std::u8string(S.begin(), S.end())).wstring(); }
     };
+
+    // The Words tab: the box in which a person types what they want. It is laid out as the Kimodo tab of the animation package's editor
+    // (a line that says what it does, the text, Generate, "writing..." with Cancel, then the result with Accept and Discard), and
+    // every press is one of the commands above, so a person and a tool do the same thing.
+    // bNew: the model has no parts file yet (Accept needs a file name). Run: runs a command of this editor -> its answer.
+    inline void DrawWords(words_box& W, bool bNew, const std::function<std::string(const std::string&)>& Run) noexcept
+    {
+        using state = xparts_writer::job::state;
+        ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x);
+        if (const auto Why = W.WhyNot(); !Why.empty()) { ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.35f, 1.0f), "To generate: %s.", Why.c_str()); ImGui::PopTextWrapPos(); return; }
+        ImGui::TextDisabled("%s", bNew ? "Describe a model; it is written as a parts file and goes into the project only when you accept it."
+                                       : "Say what to change in this model; the file is replaced only when you accept it, and one Undo puts it back.");
+        ImGui::PopTextWrapPos();
+
+        const state St    = W.m_Job.m_State;
+        const bool  bBusy = St == state::writing;
+        ImGui::BeginDisabled(bBusy);
+        ImGui::InputTextMultiline("##words", W.m_Text, sizeof(W.m_Text), ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 4));
+        if (ImGui::IsItemHovered()) xeditor::hint::Text("%s", bNew ? "What the model is, in words: \"a workbench, 1.8 m long, with a shelf\"" : "What to change, in words: \"make the shelf deeper\"");
+        if (ImGui::Button(St == state::preview ? "Generate again" : "Generate"))
+        {
+            std::string Words = W.m_Text;       // one line for the command: no line ends, and ' for " so that the text stays one argument
+            for (char& c : Words) { if (c == '\r' || c == '\n' || c == '\t') c = ' '; else if (c == '"') c = '\''; }
+            const std::string R = Run(std::format("PartsGenerate -Words \"{}\"", Words));
+            W.m_Said = R.rfind("PartsGenerate: writing", 0) == 0 ? std::string{} : R;
+        }
+        ImGui::EndDisabled();
+        if (bBusy)
+        {
+            ImGui::SameLine(); ImGui::Text("%s", W.m_Job.Info().c_str());
+            ImGui::SameLine(); if (ImGui::Button("Cancel")) (void)Run("PartsDiscard");
+        }
+        ImGui::PushTextWrapPos(ImGui::GetContentRegionAvail().x);
+        if (!W.m_Said.empty()) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.35f, 1.0f), "%s", W.m_Said.c_str());
+        if (St == state::preview)
+        {
+            ImGui::Separator();
+            if (W.m_NumbersFor != W.m_Job.m_Candidate)      // worked out once for each written file, not every frame
+            {
+                W.m_NumbersFor = W.m_Job.m_Candidate; W.m_Numbers.clear();
+                if (xparts::source S; xparts::Load(S, W.m_Job.m_Candidate).empty()) W.m_Numbers = std::format("'{}': {} parts, {} sliders. ", S.m_Name, xparts::Evaluate(S).m_Solids.size(), S.m_Params.size());
+            }
+            ImGui::TextUnformatted(("Written, not in the project yet. " + W.m_Numbers + W.m_Job.m_Status).c_str());
+            if (bNew)
+            {
+                ImGui::SetNextItemWidth(170.0f); ImGui::InputTextWithHint("##name", "file name", W.m_Name, sizeof(W.m_Name));
+                if (ImGui::IsItemHovered()) xeditor::hint::Text("The parts file's name in %s: letters, digits and _", words_box::Narrow(W.m_Folder).c_str());
+                ImGui::SameLine();
+            }
+            ImGui::BeginDisabled(bNew && !words_box::GoodName(W.m_Name));
+            if (ImGui::Button("Accept")) W.m_Said = Run(bNew ? std::format("PartsAccept -Name {}", W.m_Name) : std::string("PartsAccept"));
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) xeditor::hint::Text("%s", bNew ? "Saves the file under that name and makes the model from it (one Undo takes it back)" : "Replaces this model's parts file (one Undo puts the old one back)");
+            ImGui::SameLine(); if (ImGui::Button("Discard")) { (void)Run("PartsDiscard"); W.m_Said.clear(); }
+        }
+        else if (St == state::failed || St == state::cancelled) { ImGui::Separator(); ImGui::TextColored(St == state::failed ? ImVec4(1.0f, 0.45f, 0.4f, 1.0f) : ImVec4(0.62f, 0.62f, 0.62f, 1.0f), "%s", W.m_Job.Info().c_str()); }
+        ImGui::PopTextWrapPos();
+    }
 
     // PartsGenerate and PartsWriterSettings: queries with arguments (they change nothing in the project, so they are no undo steps)
     struct words_text_cmd : xundo::query_command_base

@@ -110,6 +110,8 @@ namespace xparts_writer
         std::wstring    m_Dir;                      // this job's own folder under the temp folder it was given
         std::string     m_Page, m_Sentence, m_Current;
         std::string     m_Answer, m_Words;          // the last answer's file text, and what the checker said about it
+        std::string     m_Began;                    // the first line of an answer that held no parts file
+        std::wstring    m_Cwd;                      // the folder the writer runs in: outside the project (see StartRound)
         std::string     m_Notes;                    // the checker's warnings and remarks about the last answer (it is accepted with them)
         bool            m_bAskedForWarnings = false;// a good file with warnings gets one more round, once, to correct them
         std::string     m_Status;                   // one line for the tab's bottom
@@ -158,7 +160,14 @@ namespace xparts_writer
                 return true;
             }
             m_Answer = FileIn( Raw );
-            if( m_Answer.empty() ) m_Words = "- the answer holds no parts file: it must be the file's text, beginning with the Parts record\n";
+            m_Began.clear();
+            if( m_Answer.empty() )
+            {
+                m_Words = "- the answer holds no parts file: it must be the file's text, beginning with the Parts record\n";
+                // What it said instead, for the person: the first line that holds words (a writer that asks for a sign-in says so here)
+                const auto a = Raw.find_first_not_of( " \t\r\n" );
+                if( a != std::string::npos ) { m_Began = Raw.substr( a, Raw.find_first_of( "\r\n", a ) - a ); if( m_Began.size() > 160 ) m_Began.resize( 160 ); }
+            }
             else
             {
                 const auto File = RoundFile( L"model.xparts" );
@@ -189,6 +198,7 @@ namespace xparts_writer
             {
                 m_State = state::failed;
                 m_Status = std::format( "after {} rounds the checker still says:\n{}Nothing was saved.", m_Round, m_Words );
+                if( !m_Began.empty() ) m_Status += "\nThe writer's answer began: \"" + m_Began + "\"";
                 return true;
             }
             std::string Error;
@@ -311,10 +321,20 @@ namespace xparts_writer
             STARTUPINFOW SI{}; SI.cb = sizeof( SI ); SI.dwFlags = STARTF_USESTDHANDLES; SI.hStdInput = hIn; SI.hStdOutput = hOut; SI.hStdError = hErr;
             PROCESS_INFORMATION PI{};
             std::wstring Cmd = WriterOf( m_Settings );
+            // The writer runs in an empty folder of its own under the system's temp folder, not in the project: a writer such as the
+            // claude command reads instruction files from the folder it starts in upwards, and nothing of the project but the request is to be sent.
+            if( m_Cwd.empty() )
+            {
+                std::error_code Ec;
+                const auto C = std::filesystem::temp_directory_path( Ec ) / std::format( L"xlion_parts_writer_{}", GetCurrentProcessId() );
+                std::filesystem::create_directories( C, Ec );
+                if( Ec || !std::filesystem::is_empty( C, Ec ) ) { Close(); Error = "the writer's own folder under the temp folder could not be made, or is not empty: " + C.string(); return false; }
+                m_Cwd = C.wstring();
+            }
             // The writer and whatever it starts die together with Cancel: a job object that kills its processes when it is closed
             m_hJob = CreateJobObjectW( nullptr, nullptr );
             if( m_hJob ) { JOBOBJECT_EXTENDED_LIMIT_INFORMATION L{}; L.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE; SetInformationJobObject( m_hJob, JobObjectExtendedLimitInformation, &L, sizeof( L ) ); }
-            const BOOL Ok = CreateProcessW( nullptr, Cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, m_Dir.c_str(), &SI, &PI );
+            const BOOL Ok = CreateProcessW( nullptr, Cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, m_Cwd.c_str(), &SI, &PI );
             Close();
             if( !Ok )
             {

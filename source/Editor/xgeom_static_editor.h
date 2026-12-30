@@ -303,6 +303,8 @@ namespace xgeom_static_editor
             AddPanel("Description",        dock::right,  [this] { (void)m_Words.m_Job.Poll(); TakeUpCompile(); DrawPartsParameters(); m_Import.DrawUnusedButton(); m_DescriptorInspector.Show(); });
             // Only a model made from a parts file has a graph. For every other model the panel is not there at all: as a tab it stood in
             // front of the picture of every model whose saved layout was older than the panel (Bistro's, 2026-12-30)
+            // The box in which a person types what they want (the Kimodo tab's pattern). Not for a model imported from another kind of file.
+            AddPanel("Words",              dock::right,  [this] { (void)m_Words.m_Job.Poll(); TakeUpCompile(); DrawPartsWords(); }, 0, [this] { return WordsFit(); });
             AddPanel("Graph",              dock::bottom, [this] { DrawPartsGraph(); }, 0, [this] { std::wstring Path; return PartsFileOf(Path).empty(); });
 
             if (pDevice && m_Preview.Init(*pDevice)) ReloadResource();
@@ -422,9 +424,10 @@ namespace xgeom_static_editor
                     std::error_code Ec;
                     Desc.m_ImportAsset = std::filesystem::relative(Dest, xresource_editor::g_LibMgr.m_ProjectPath, Ec).wstring();
                 }
+                m_Edit.m_bCompile = true;       // the accepted model is made at once, as after an edit: the person sees what they accepted
                 return {};
             },
-            [this](const std::string& Text) { m_Words.m_Job.Reoffer(Text); } };
+            [this](const std::string& Text) { m_Words.m_Job.Reoffer(Text); m_Edit.m_bCompile = true; } };
 
         // The named edits of the parts file (the edit contract): every view changes the file through PartsEdit; the three
         // commands after it only read. The text is read from the file each time: the file is the one thing saved.
@@ -437,6 +440,19 @@ namespace xgeom_static_editor
             Path = PartsFilePath(Desc); return {};
         }
         // The Graph panel: the file read again only when it changed on disk (its time), the checker asked with it
+        bool WordsFit() const noexcept
+        {
+            if (!m_Document.m_pDescriptor) return false;
+            const auto& Asset = static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_ImportAsset;
+            return Asset.empty() || parts_panel::IsParts(Asset);
+        }
+        void DrawPartsWords() noexcept
+        {
+            if (!m_Document.m_pDescriptor) return;
+            const bool bNew = !parts_panel::IsParts(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_ImportAsset);
+            // (PartsAccept is the one undo step; the others are queries, which the undo system runs through another door)
+            DrawWords(m_Words, bNew, [this](const std::string& Line) { return Line.rfind("PartsAccept", 0) == 0 ? m_Undo.Execute(Line) : m_Undo.Query(Line); });
+        }
         graph_tab::state                m_Graph;
         std::string                     m_GraphText, m_GraphChecker, m_GraphNotes;      // (notes: warnings and remarks about a good file)
         std::filesystem::file_time_type m_GraphTime{};
