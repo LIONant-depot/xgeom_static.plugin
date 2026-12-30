@@ -474,6 +474,16 @@ namespace xgeom_static_editor
         std::string                     m_PictureLast, m_PictureAt;
         xgpu::device*                   m_pDevice   = nullptr;
         int                             m_FrameTask = 0, m_KeptFrame = -1;
+        // The lights the model's parts file names, handed to a view before it draws (none for a model that is not made from parts)
+        void SetModelLamps(render_settings& S) noexcept
+        {
+            S.m_ModelLamps.clear();
+            if (!m_Document.m_pDescriptor) return;
+            if (!parts_panel::IsParts(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_ImportAsset) || !m_Parts.m_Why.empty()) return;
+            for (const auto& L : m_Parts.Whole(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor)).m_Lights)
+                S.m_ModelLamps.push_back({ xmath::fvec3(L.m_At[0], L.m_At[1], L.m_At[2]), xmath::fvec3(L.m_Color[0], L.m_Color[1], L.m_Color[2]), L.m_Intensity, L.m_Radius });
+        }
+
         void KeepPicture() noexcept
         {
             if (!m_pShot || !m_pShot->m_bBusy) return;
@@ -524,6 +534,7 @@ namespace xgeom_static_editor
                     S.m_LightDirection = -L; S.m_LightDirection.NormalizeSafe();
                     m_PictureAt = std::format("distance {:.3f}, looking at {:.3f},{:.3f},{:.3f}", S.m_Distance, S.m_CameraTarget.m_X, S.m_CameraTarget.m_Y, S.m_CameraTarget.m_Z);
                 }
+                SetModelLamps(Sh.m_Runtime.m_Settings);
                 Sh.m_Runtime.Render(*Sh.m_pWindow, *pGeom, static_cast<float>(Sh.m_WantW), static_cast<float>(Sh.m_WantH));
                 if (!Sh.m_Runtime.m_RenderView.m_Output.m_Private) { Sh.m_bBusy = false; Sh.m_Runtime.ReleaseMaterials(); m_PictureLast = "the renderer gave no picture"; return; }
                 Sh.m_Frames = 0; Sh.m_bDone = false;
@@ -891,6 +902,7 @@ namespace xgeom_static_editor
                 const auto& Pre = static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_PreTranslation;
                 m_Preview.m_PendingL2W = xeditor::transform_gizmo::PendingTransform(m_Compiled, xeditor::transform_gizmo::PreOf(Pre));
             }
+            SetModelLamps(m_Preview.m_Settings);
             m_Preview.Render(*pWindow, *pGeom, Avail.x, Avail.y);
             ImGui::PushClipRect(Min, Min + Avail, true);
             xgpu::tools::imgui::AddCustomRenderCallback([this](xgpu::cmd_buffer& CmdBuffer, const ImVec2&, const ImVec2&)

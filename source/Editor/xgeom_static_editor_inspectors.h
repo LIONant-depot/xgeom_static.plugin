@@ -105,6 +105,8 @@ namespace xgeom_static_editor
         float               m_GISaturation;     // the GI light's saturation (1: as solved)
         bool                m_LightFollowsCamera;
         xrsc::texture_ref   m_Environment;      // a cubemap: lights the geometry instead of the flat fill (empty: the flat fill)
+        struct lamp { xmath::fvec3 m_Position, m_Color; float m_Intensity, m_Radius; };
+        std::vector<lamp>   m_ModelLamps;       // the lights the model's parts file names (its Light record), set by the editor before it draws; not a setting, never saved
         bool                m_bGridToYMin;
         float               m_GridYMin;
 

@@ -68,6 +68,9 @@ namespace xparts
     // Parts that hang on a hinge: written as they are with the hinge at 0 degrees, then turned together by Angle round the Axis through At.
     // Min and Max are how far it may turn (for a game that opens it while playing)
     struct hinge  { std::string m_Name, m_Parts; text3 m_At; std::string m_Axis, m_Angle, m_Min, m_Max; };
+    // A light the model carries (a lantern's flame): where it is, on which part it sits (it turns with that part's hinge: light_at::m_At is where it stands then), and how
+    // it shines. The mesh holds no light: whoever places the model in a level makes the lamps from this list.
+    struct light  { std::string m_Name, m_On; text3 m_At; text3 m_Color = { "1", "1", "1" }; std::string m_Intensity = "4", m_Radius = "5"; };
     // A part of shape "use" after ExpandUses: which file, where its floor's middle goes and how far it is turned round Y.
     // m_iOuter: the use this one sits inside (a used file that uses a file), -1 for one written in the file itself
     struct used   { std::string m_Part, m_File; int m_iOuter = -1; text3 m_Pos; std::string m_Turn; };
@@ -89,6 +92,7 @@ namespace xparts
         std::vector<arg>            m_Args;
         std::vector<repeat>         m_Repeats;
         std::vector<hinge>          m_Hinges;
+        std::vector<light>          m_Lights;
         std::vector<group>          m_Groups;
         // Filled by ExpandUses (Load calls it): the parts of shape "use" are gone from m_Parts, the parts of the files they name stand
         // in their place as "<the part's name>/<their name>", and the inputs of those files are values "<the part's name>__<input>"
@@ -153,9 +157,11 @@ namespace xparts
         vec3                        m_EndA = {}, m_EndB = {};   // the middle of its underside and of its top as it was made (a tube: its first and last point), where they are now
     };
     struct hinge_at { std::string m_Name; vec3 m_At = {}; int m_Axis = 1; float m_Angle = 0, m_Min = 0, m_Max = 0; };     // a hinge worked out: where, round which axis (0 X, 1 Y, 2 Z), how far it is turned and may turn
+    struct light_at { std::string m_Name, m_On; vec3 m_At = {}; vec3 m_Color = { 1, 1, 1 }; float m_Intensity = 4, m_Radius = 5; int m_iHinge = -1; };   // a light worked out; m_iHinge: the hinge it turns with, or -1
     struct model
     {
         std::vector<hinge_at>       m_Hinges;
+        std::vector<light_at>       m_Lights;
         // The checker's messages come in three weights. One list a weight; a message keeps its words whichever view shows it.
         std::vector<std::string>    m_Errors;       // stops the model: empty = the file is good, and only then is a model made
         std::vector<std::string>    m_Warnings;     // probably a mistake, and the model is made all the same (a parameter nothing uses)
@@ -1254,6 +1260,7 @@ namespace xparts
             for( auto& A : S.m_Args )     if( A.m_Name != "cuts" ) Names( A.m_Value );
             for( auto& R : S.m_Repeats )  { Names( R.m_Count ); Names3( R.m_Step ); Names( R.m_Turn ); }
             for( auto& H : S.m_Hinges )   { Names3( H.m_At ); Names( H.m_Angle ); Names( H.m_Min ); Names( H.m_Max ); }
+            for( auto& L : S.m_Lights )   { Names3( L.m_At ); Names3( L.m_Color ); Names( L.m_Intensity ); Names( L.m_Radius ); }
             for( auto& G : S.m_Groups )   { Names3( G.m_Pos ); Names( G.m_Count ); Names3( G.m_Step ); Names( G.m_Turn ); }
             for( auto& U : S.m_Used )     { Names3( U.m_Pos ); Names( U.m_Turn ); }
             if( !S.m_Used.empty() ) for( auto& V : S.m_Values ) if( V.m_Name.find( "__" ) != std::string::npos ) Used.insert( V.m_Name );      // a used file's own names: its own matter
@@ -1359,6 +1366,38 @@ namespace xparts
                     else HingeOf[N] = int( M.m_Hinges.size() );
                 }
                 M.m_Hinges.push_back( A );
+            }
+        }
+
+        // The lights the model carries: checked here, used by whoever places the model (the mesh itself holds none)
+        {
+            std::set<std::string> Seen;
+            if( S.m_Lights.size() > 8 ) Bad( std::format( "the model has {} lights; a model carries 8 at most (each one costs in every level it is placed in)", S.m_Lights.size() ) );
+            for( auto& L : S.m_Lights )
+            {
+                const std::string Where = std::format( "light '{}'", L.m_Name );
+                if( L.m_Name.empty() || !Seen.insert( L.m_Name ).second ) { Bad( std::format( "{}: a light needs a name of its own", Where ) ); continue; }
+                light_at A; A.m_Name = L.m_Name; A.m_On = L.m_On;
+                const bool Good = Three( L.m_At, A.m_At, Where + ", At" ) & Three( L.m_Color, A.m_Color, Where + ", Color" ) & Number( L.m_Intensity, A.m_Intensity, Where + ", Intensity" ) & Number( L.m_Radius, A.m_Radius, Where + ", Radius" );
+                if( !Good ) continue;
+                if( L.m_On != "-" && !L.m_On.empty() )
+                {
+                    if( !PartIndex.count( L.m_On ) ) { Bad( std::format( "{}: On names '{}', which is not a part (write the part the light sits on, or \"-\" for none)", Where, L.m_On ) ); continue; }
+                    if( HingeOf.count( L.m_On ) ) A.m_iHinge = HingeOf[L.m_On];
+                    if( A.m_iHinge >= 0 )      // it hangs on a hinge with its part: turned round the hinge's line, as the part's corners are
+                    {
+                        const auto& H = M.m_Hinges[std::size_t( A.m_iHinge )]; vec3 Deg = { 0, 0, 0 }; Deg[H.m_Axis] = H.m_Angle;
+                        const vec3 R = details::Turn( vec3{ A.m_At[0] - H.m_At[0], A.m_At[1] - H.m_At[1], A.m_At[2] - H.m_At[2] }, Deg );
+                        A.m_At = { H.m_At[0] + R[0], H.m_At[1] + R[1], H.m_At[2] + R[2] };
+                    }
+                }
+                bool Ok = true;
+                for( int c = 0; c < 3; ++c ) if( A.m_Color[c] < 0 || A.m_Color[c] > 1 ) Ok = false;
+                if( !Ok ) { Bad( std::format( "{}: Color is {} {} {}; each of red, green, blue is 0 to 1 (a flame: 1 0.75 0.4)", Where, A.m_Color[0], A.m_Color[1], A.m_Color[2] ) ); continue; }
+                if( A.m_Intensity <= 0 || A.m_Intensity > 100 ) { Bad( std::format( "{}: Intensity \"{}\" is {}; it must be above 0, up to 100 (a lantern: 4)", Where, L.m_Intensity, A.m_Intensity ) ); continue; }
+                if( A.m_Radius <= 0 || A.m_Radius > 50 ) { Bad( std::format( "{}: Radius \"{}\" is {} m; it must be above 0, up to 50 (no light reaches farther than this; a lantern: 5)", Where, L.m_Radius, A.m_Radius ) ); continue; }
+                if( A.m_At[1] < 0 ) { Bad( std::format( "{}: At is {} m below the floor", Where, -A.m_At[1] ) ); continue; }
+                M.m_Lights.push_back( A );
             }
         }
 
@@ -2037,6 +2076,16 @@ namespace xparts
                 || (Err = File.Field( "Min",   S.m_Hinges[I].m_Min   ))
                 || (Err = File.Field( "Max",   S.m_Hinges[I].m_Max   ));
             }); Err ) return "the Hinge record: " + Text( Err );
+        if( File.getRecordName() == "Light" )
+        if( auto Err = File.Record( "Light", [&]( std::size_t& C, xerr& ){ S.m_Lights.resize( C ); }, [&]( std::size_t I, xerr& Err )
+            {
+                   (Err = File.Field( "Name",      S.m_Lights[I].m_Name      ))
+                || (Err = File.Field( "On",        S.m_Lights[I].m_On        ))
+                || (Err = T3(         "At",        S.m_Lights[I].m_At        ))
+                || (Err = T3(         "Color",     S.m_Lights[I].m_Color     ))
+                || (Err = File.Field( "Intensity", S.m_Lights[I].m_Intensity ))
+                || (Err = File.Field( "Radius",    S.m_Lights[I].m_Radius    ));
+            }); Err ) return "the Light record: " + Text( Err );
         if( File.getRecordName() == "Group" )
         if( auto Err = File.Record( "Group", [&]( std::size_t& C, xerr& ){ S.m_Groups.resize( C ); }, [&]( std::size_t I, xerr& Err )
             {
@@ -2052,10 +2101,10 @@ namespace xparts
         if( !File.isEOF() )
         {
             const std::string Left( File.getRecordName() );
-            static const char* const order_v[] = { "Parts", "Param", "Value", "Material", "Finish", "Profile", "Path", "Part", "Arg", "Repeat", "Hinge", "Group" };
-            int iLeft = -1; for( int i = 0; i < 12; ++i ) if( Left == order_v[i] ) iLeft = i;
-            if( iLeft < 0 ) return std::format( "the record '{}' is not one this format has (Parts, Param, Value, Material, Finish, Profile, Path, Part, Arg, Repeat, Hinge, Group)", Left );
-            return std::format( "the {} record stands in the wrong place, or is there twice: it comes {}. The order is Parts, Param, Value, Material, Finish, Profile, Path, Part, Arg, Repeat, Hinge, Group", Left, iLeft + 1 < 12 ? std::format( "before {}", order_v[iLeft + 1] ) : std::string( "last" ) );
+            static const char* const order_v[] = { "Parts", "Param", "Value", "Material", "Finish", "Profile", "Path", "Part", "Arg", "Repeat", "Hinge", "Light", "Group" };
+            int iLeft = -1; for( int i = 0; i < 13; ++i ) if( Left == order_v[i] ) iLeft = i;
+            if( iLeft < 0 ) return std::format( "the record '{}' is not one this format has (Parts, Param, Value, Material, Finish, Profile, Path, Part, Arg, Repeat, Hinge, Light, Group)", Left );
+            return std::format( "the {} record stands in the wrong place, or is there twice: it comes {}. The order is Parts, Param, Value, Material, Finish, Profile, Path, Part, Arg, Repeat, Hinge, Light, Group", Left, iLeft + 1 < 13 ? std::format( "before {}", order_v[iLeft + 1] ) : std::string( "last" ) );
         }
         return {};
     }

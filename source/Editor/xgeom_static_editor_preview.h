@@ -501,6 +501,9 @@ namespace xgeom_static_editor::preview
                     Scene.m_Probes.push_back({ .m_Position = { x, s_ProbeY, z }, .m_BoxMin = { x - Sp * 0.5f - 0.5f, s_ProbeY - 1.7f, z - Sp * 0.5f - 0.5f }, .m_BoxMax = { x + Sp * 0.5f + 0.5f, Hi.m_Y, z + Sp * 0.5f + 0.5f }, .m_Blend = 0.5f });
             }
 
+            // The lamps the model carries (its parts file's Light record), as a level draws them: point lights without shadows
+            for (const auto& L : S.m_ModelLamps) Scene.m_LocalLights.push_back({ .m_Type = xlionrender::local_light::type::POINT, .m_Position = L.m_Position, .m_Radius = L.m_Radius, .m_Color = L.m_Color, .m_Intensity = L.m_Intensity, .m_bCastShadows = false, .m_bGI = false });
+
             // (measurement, XLION_TEST_SPOT="x y z dx dy dz radius intensity": a strong orange spot outside the GI, the worst case for a store filled by GI rays; XLION_TEST_SPOT_GI: in the GI, for the reference)
             if (static const char* s_pSpot = xlionrender::Env("XLION_TEST_SPOT"); s_pSpot)
             {
