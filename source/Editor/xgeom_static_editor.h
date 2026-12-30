@@ -338,6 +338,7 @@ namespace xgeom_static_editor
         // A model from words: the commands of the box (xgeom_static_editor_words.h). The writer runs outside the editor and is polled
         // once a frame; what it wrote lies in the project's Cache\Temp until PartsAccept.
         words_box       m_Words;
+        parts_panel     m_WordsLook;                     // shows the written model over the picture while it is a preview (ShowFile)
         bool            m_bRecenterOnReload = false;     // the camera frames the model when it is next loaded (set by PartsAccept and its Undo)
         std::wstring    PartsFilePath(const xgeom_static::descriptor& Desc) const noexcept { return std::format(L"{}/{}", xresource_editor::g_LibMgr.m_ProjectPath, Desc.m_ImportAsset); }
         words_text_cmd  m_PartsGenerate{ m_Undo, "PartsGenerate", "Writes a model from words: a new one, or a change to this model's parts file. It runs outside the editor (PartsWriterInfo says how far it is) and nothing is saved until PartsAccept. Usage: PartsGenerate -Words \"a workbench, 1.8 m, with a shelf\"",
@@ -692,6 +693,14 @@ namespace xgeom_static_editor
             if (m_Parts.m_bLive && m_Document.m_pDescriptor)       // a slider is moving, or its compile is on the way: the model as the sliders stand
                 m_Parts.DrawLive(*ImGui::GetWindowDrawList(), m_Preview.m_Settings.m_View.getW2C(), m_Preview.m_Settings.m_View.getPosition()
                                , xeditor::transform_gizmo::Matrix(xeditor::transform_gizmo::PreOf(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_PreTranslation)), Min, Avail);
+            // The model the Words tab wrote, before Accept: drawn over the picture as the file stands, so that a person sees what they accept
+            m_WordsLook.ShowFile(m_Words.m_Job.m_State == xparts_writer::job::state::preview ? m_Words.m_Job.m_Candidate : std::wstring{});
+            if (m_WordsLook.m_bLive && m_Document.m_pDescriptor)
+            {
+                m_WordsLook.DrawLive(*ImGui::GetWindowDrawList(), m_Preview.m_Settings.m_View.getW2C(), m_Preview.m_Settings.m_View.getPosition()
+                                   , xeditor::transform_gizmo::Matrix(xeditor::transform_gizmo::PreOf(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_PreTranslation)), Min, Avail);
+                ImGui::GetWindowDrawList()->AddText(ImVec2(Min.x + 10.0f, Min.y + 30.0f), IM_COL32(255, 200, 90, 255), "Written by the Words tab, not in the project yet: Accept or Discard there");
+            }
             if (m_Document.m_pDescriptor && parts_panel::IsParts(static_cast<const xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_ImportAsset))
             {   // a click on a part (not a drag, which turns the view) picks it: its line shows in the panel and it lights up here
                 auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);

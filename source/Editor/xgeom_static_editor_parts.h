@@ -90,6 +90,20 @@ namespace xgeom_static_editor
             m_Wanted.clear();
         }
 
+        // For a second panel that only shows a file as it stands, with the file's own slider values: the model the Words tab wrote,
+        // before Accept. No rows, no compile; DrawLive draws it. An empty path shows nothing.
+        void ShowFile(const std::wstring& FullPath) noexcept
+        {
+            std::error_code Ec;
+            const auto Time = FullPath.empty() ? std::filesystem::file_time_type{} : std::filesystem::last_write_time(FullPath, Ec);
+            if (m_bLoaded && FullPath == m_Path && Time == m_Time) return;
+            m_Path = FullPath; m_Time = Time; m_bLoaded = true; m_bLive = false; m_Source = {}; m_Live = {};
+            if (FullPath.empty()) return;
+            m_Why = xparts::Load(m_Source, FullPath);
+            if (!m_Why.empty()) { m_Source = {}; return; }
+            m_Live = xparts::Evaluate(m_Source); ++m_LiveSerial; m_bLive = !m_Live.m_Solids.empty();
+        }
+
         // -> the place of the part in the file's Part record, or -1
         int PartIndex(const std::string& Name) const noexcept
         {
