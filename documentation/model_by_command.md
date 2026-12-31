@@ -139,6 +139,54 @@ lists the file's materials and what each wears now, and then every material of t
 name from that list as it is written. A name the project has twice cannot be named. When the list is empty, the project has
 no material of its own yet and plain colours are all there is: say so to the person, who can make one in the editor.
 
+### A material of your own, from three pictures
+
+A parts file names a material of the project. When the project has none that fits, make one: three textures (colour, normal, and
+one that holds roughness and metal), then a material that uses them. Every step is a command, and a material made this way can be
+named in a parts file like any other. Ids are yours to choose (16 hex digits, odd, not in use); `<lib>` is the library's id.
+
+1. Make the four assets, here in the library's top folder (texture type `6701D481518BD833`, material instance type `B673C5DA4A4A70AD`, folder type `C4D90C5F0CC43021`):
+
+        CreateAsset -Library <lib> -Type 6701D481518BD833 -Asset <c>6701D481518BD833 -Parent <lib>C4D90C5F0CC43021 -Name "Brick colour"
+        CreateAsset -Library <lib> -Type 6701D481518BD833 -Asset <n>6701D481518BD833 -Parent <lib>C4D90C5F0CC43021 -Name "Brick normal"
+        CreateAsset -Library <lib> -Type 6701D481518BD833 -Asset <o>6701D481518BD833 -Parent <lib>C4D90C5F0CC43021 -Name "Brick ORME"
+        CreateAsset -Library <lib> -Type B673C5DA4A4A70AD -Asset <m>B673C5DA4A4A70AD -Parent <lib>C4D90C5F0CC43021 -Name "Brick"
+
+2. Open each texture (`OpenResourceEditor -Asset <c>6701D481518BD833 -Library <lib>`), say what it is and which picture it reads, and compile it. A picture is a path inside the project.
+
+        Brick colour\SetProperty -Path Texture/Usage -Value COLOR
+        Brick colour\SetProperty -Path Texture/Input/Filename -Value "Assets\Pictures\brick_diff.png"
+        Brick colour\Compile
+
+        Brick normal\SetProperty -Path Texture/Usage -Value TANGENT_NORMAL
+        Brick normal\SetProperty -Path Texture/Input/Filename -Value "Assets\Pictures\brick_normal.png"
+        Brick normal\Compile
+
+        Brick ORME\SetProperty -Path Texture/Usage -Value ORME
+        Brick ORME\SetProperty -Path Texture/InputType -Value ORME_INPUT
+        Brick ORME\SetProperty -Path "Texture/Input/Roughness (G)/Copy From" -Value R
+        Brick ORME\SetProperty -Path "Texture/Input/Roughness (G)/FileName" -Value "Assets\Pictures\brick_rough.png"
+        Brick ORME\Compile
+
+   `Copy From` is the channel of the picture that holds the roughness (R, G, B or A). The other three parts of an ORME texture
+   (occlusion, metal, glow) are numbers until you give them a picture the same way: `Texture/Input/Metallic (B)/Constant` is 0 for
+   stone and wood and 1 for metal. `ListProperties` shows every path.
+
+3. Wait until each says `state: success` (`Brick colour\CompileStatus -Lines 1`), then open the material and give it the three:
+
+        Brick\SetMaterial -Material 8D45F86DC5F2C003
+        Brick\SetOverride -Id @SamplerAlbedo -Value <c>
+        Brick\SetOverride -Id @SamplerNormal -Value <n>
+        Brick\SetOverride -Id @SamplerORME -Value <o>
+        Brick\Compile
+
+   `8D45F86DC5F2C003` is the standard material. `Brick\ListOverrides` shows what it takes besides the three pictures: the strength
+   of the normal, factors for roughness and metal, a colour that tints.
+
+4. `Brick\CompileStatus` says `state: success`: a parts file can now say `Material "Brick"`.
+
+Say where the pictures come from and under which licence, in a note beside them: a material is only as free to use as its pictures.
+
 ### A model that shines: its lamps in a level
 
 A parts file can name lamps (its `Light` record, see the format page). The model's own view and `Picture` show them. In a
