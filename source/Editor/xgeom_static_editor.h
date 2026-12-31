@@ -484,6 +484,15 @@ namespace xgeom_static_editor
                 S.m_ModelLamps.push_back({ xmath::fvec3(L.m_At[0], L.m_At[1], L.m_At[2]), xmath::fvec3(L.m_Color[0], L.m_Color[1], L.m_Color[2]), L.m_Intensity, L.m_Radius });
         }
 
+        // A picture is of the COMPILED model. When the last compile failed, that is an older model than the file as it stands, and a
+        // picture of it looks like a result (2026-12-31: a lantern "checked" in main was the model of the compile before; its last
+        // compile had failed on a record the compiler did not know). So every answer about a picture says it, in words nobody can miss.
+        std::string FailedCompileNote() noexcept
+        {
+            if (m_Undo.Query("CompileStatus -Lines 1").find("state: failed") == std::string::npos) return {};
+            return ". WARNING: THE MODEL'S LAST COMPILE FAILED, so this picture shows the model of an older compile, not the file as it is now. CompileStatus says why";
+        }
+
         void KeepPicture() noexcept
         {
             if (!m_pShot || !m_pShot->m_bBusy) return;
@@ -492,7 +501,8 @@ namespace xgeom_static_editor
             {
                 // the picture is of the model as it stands: a change that is still being compiled (a slider just moved, a text just
                 // given) is waited for, and then a few frames more for the new model to be loaded
-                bool bMaking = m_Edit.m_bCompile || m_Undo.Query("CompileStatus").find("state: compiling") != std::string::npos;
+                const std::string State = m_Undo.Query("CompileStatus -Lines 1");
+                bool bMaking = m_Edit.m_bCompile || State.find("state: compiling") != std::string::npos || State.find("state: queued") != std::string::npos;      // (queued: a compile that was asked for and has not begun is waited for too)
                 if (m_Document.m_pDescriptor && m_Parts.m_bLive && m_Parts.m_Live.m_Errors.empty() && m_Parts.m_bSigKnown)        // the sliders or the text stand elsewhere than the compiled model
                     bMaking = bMaking || m_Parts.Sig(static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor)) != m_Parts.m_CompiledSig;
                 Sh.m_Settle = bMaking ? 0 : Sh.m_Settle + 1;
@@ -557,7 +567,7 @@ namespace xgeom_static_editor
             std::error_code Ec;
             std::filesystem::rename(Temp, Final, Ec);
             if (Ec) { std::filesystem::remove(Final, Ec); std::filesystem::rename(Temp, Final, Ec); }
-            m_PictureLast = std::format("written: {} ({} x {}), {}", parts_text::Narrow(Sh.m_Path), Sh.m_Width, Sh.m_Height, m_PictureAt);
+            m_PictureLast = std::format("written: {} ({} x {}), {}{}", parts_text::Narrow(Sh.m_Path), Sh.m_Width, Sh.m_Height, m_PictureAt, FailedCompileNote());
         }
         words_text_cmd  m_Picture{ m_Undo, "Picture", "Saves a picture of the compiled model alone (png, bmp, tga or jpg by the extension): no panel, no camera ring, whichever editor is in front. Without -Distance the whole model is in the picture. The file appears a few frames later; PictureInfo says when it is written. Usage: Picture -File \"D:/look/stool.png\" [-Size 1024x768] [-Yaw 30] [-Pitch 20] [-Distance 2.5] [-Target x,y,z]",
             { { "File", "Where to write the picture" }, { "Size", "Width x height in picture elements, 64 to 2048 each (1024x768 when left out)" }, { "Yaw", "Degrees round the model (30 when left out); 180 more is the other side" },
@@ -610,7 +620,7 @@ namespace xgeom_static_editor
             Sh.m_Path = Path.wstring(); Sh.m_pWindow = pWindow; Sh.m_WantW = W; Sh.m_WantH = H; Sh.m_bWant = true;
             Sh.m_bBusy = true;
             m_PictureLast = "being written: " + parts_text::Narrow(Sh.m_Path);
-            return std::format("Picture: queued, {} x {}, yaw {:g}, pitch {:g}{}; the file appears a few frames later, or when a change that is being compiled is done (PictureInfo says when, and where the camera stood)", W, H, Yaw, Pitch, Sh.m_bFit ? std::string(", as far as shows the whole model") : std::format(", distance {:g}", Distance));
+            return std::format("Picture: queued, {} x {}, yaw {:g}, pitch {:g}{}; the file appears a few frames later, or when a change that is being compiled is done (PictureInfo says when, and where the camera stood)", W, H, Yaw, Pitch, Sh.m_bFit ? std::string(", as far as shows the whole model") : std::format(", distance {:g}", Distance)) + FailedCompileNote();
         } };
         xeditor::lambda_query_cmd m_PictureInfo{ m_Undo, "PictureInfo", "What became of the last Picture: being written, written (with its file and size), or why not. Usage: PictureInfo", [this]() -> std::string
         { return "PictureInfo: " + (m_PictureLast.empty() ? std::string("no picture was asked for yet") : m_PictureLast); } };
