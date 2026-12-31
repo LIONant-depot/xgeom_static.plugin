@@ -137,7 +137,7 @@ xeditorcli stool\PartsMaterials
 
 lists the file's materials and what each wears now, and then every material of the project that a `Path` can name. Take a
 name from that list as it is written. A name the project has twice cannot be named. When the list is empty, the project has
-no material of its own yet and plain colours are all there is: say so to the person, who can make one in the editor.
+no material of its own yet and plain colours are all there is: make one (the next section), or say so to the person, who can make one in the editor.
 
 ### A material of your own, from three pictures
 
@@ -183,7 +183,7 @@ named in a parts file like any other. Ids are yours to choose (16 hex digits, od
    `8D45F86DC5F2C003` is the standard material. `Brick\ListOverrides` shows what it takes besides the three pictures: the strength
    of the normal, factors for roughness and metal, a colour that tints.
 
-4. `Brick\CompileStatus` says `state: success`: a parts file can now say `Material "Brick"`.
+4. `Brick\CompileStatus` says `state: success`: a material of a parts file can now name it in its `Path`, and `PartsMaterials` lists it.
 
 Say where the pictures come from and under which licence, in a note beside them: a material is only as free to use as its pictures.
 
