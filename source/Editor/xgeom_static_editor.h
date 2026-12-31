@@ -624,6 +624,8 @@ namespace xgeom_static_editor
         } };
         xeditor::lambda_query_cmd m_PictureInfo{ m_Undo, "PictureInfo", "What became of the last Picture: being written, written (with its file and size), or why not. Usage: PictureInfo", [this]() -> std::string
         { return "PictureInfo: " + (m_PictureLast.empty() ? std::string("no picture was asked for yet") : m_PictureLast); } };
+        xeditor::lambda_query_cmd m_PreviewNotice{ m_Undo, "PreviewNotice", "What the preview window tells the person in its red band, if anything (today: that the model's last compile failed and the model shown is an older one). Usage: PreviewNotice", [this]() -> std::string
+        { return "PreviewNotice: " + (m_FailedBanner.empty() ? std::string("none") : m_FailedBanner); } };
         words_text_cmd  m_PartsCheck{ m_Undo, "PartsCheck", "What the checks say about a parts file on disk, whether or not a model is made from it: good, with every part's place and size, or what to correct. It changes nothing. Usage: PartsCheck -File \"Assets/Parts/stool.xparts\"",
             { { "File", "The parts file: a full path, or one from the project's folder" } }, [this](const auto& Args) -> std::string
         {
@@ -944,7 +946,29 @@ namespace xgeom_static_editor
                 xeditor::scale_reference::DrawBesideBox(*ImGui::GetWindowDrawList(), m_Preview.m_Settings.m_View.getW2C(), m_Preview.m_Settings.m_View.getPosition(), Min, Avail, BoxMin, BoxMax);
             }
             m_Preview.DrawOverlay();
+            DrawFailedCompileBanner(Min, Avail);
         }
+
+        // The same thing a Picture says, for the person at the window: the model drawn here is the last one that compiled, and when the
+        // compile after it failed that is NOT the file as it stands. A red band over the top of the preview says so. (Asked a few times a
+        // second, not every frame: the answer is made from the compile's log.)
+        void DrawFailedCompileBanner(ImVec2 Min, ImVec2 Avail) noexcept
+        {
+            if (++m_FailedBannerTick >= 20 || m_FailedBannerTick < 0)
+            {
+                m_FailedBannerTick = 0;
+                m_FailedBanner = FailedCompileNote().empty() ? std::string() : std::string("THE LAST COMPILE FAILED: this is the model of an older compile, not the file as it is now. The Log says why.");
+            }
+            if (m_FailedBanner.empty()) return;
+            auto& DL = *ImGui::GetWindowDrawList();
+            const float H = ImGui::GetTextLineHeight() + 12.0f;
+            DL.AddRectFilled(Min, ImVec2(Min.x + Avail.x, Min.y + H), IM_COL32(170, 30, 30, 235));
+            DL.PushClipRect(Min, ImVec2(Min.x + Avail.x, Min.y + H), true);
+            DL.AddText(ImVec2(Min.x + 8.0f, Min.y + 6.0f), IM_COL32(255, 255, 255, 255), m_FailedBanner.c_str());
+            DL.PopClipRect();
+        }
+        int         m_FailedBannerTick = -1;
+        std::string m_FailedBanner;
 
         // The scene nodes, in their own panel. Right click: merge groups and deleting. Every action is a command, run once the tree is drawn.
         void RenderHierarchy() noexcept
