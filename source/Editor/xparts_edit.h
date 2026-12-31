@@ -240,8 +240,9 @@ namespace xparts_edit
                                                 , {"Repeat","Count"}, {"Repeat","Step"}, {"Repeat","Turn"}
                                                 , {"Hinge","At"}, {"Hinge","Angle"}, {"Hinge","Min"}, {"Hinge","Max"}
                                                 , {"Group","Pos"}, {"Group","Count"}, {"Group","Step"}, {"Group","Turn"}
-                                                , {"Profile","R"}, {"Profile","Y"}, {"Path","Point"} };
-        inline constexpr where s_PartNames[] = { {"Part","Name"}, {"Part","On"}, {"Arg","Part"}, {"Repeat","Part"} };
+                                                , {"Profile","R"}, {"Profile","Y"}, {"Path","Point"}
+                                                , {"Light","At"}, {"Light","Color"}, {"Light","Intensity"}, {"Light","Radius"} };
+        inline constexpr where s_PartNames[] = { {"Part","Name"}, {"Part","On"}, {"Arg","Part"}, {"Repeat","Part"}, {"Light","On"} };
         inline constexpr where s_PartLists[] = { {"Hinge","Parts"}, {"Group","Parts"} };             // several names in one cell, spaces between
         // One more list of parts stands in the Arg record: the Value of a line whose Name is "cuts" (the parts a cutter is taken
         // out of). Every other Arg's Value is a formula. The two are told apart by the line, not by the column.
@@ -543,6 +544,10 @@ namespace xparts_edit
                 for( auto& Wd : details::PartWords( On ) ) if( On.substr( Wd.m_HeadBegin, Wd.m_HeadEnd - Wd.m_HeadBegin ) == Name )
                     return details::Fail( "part " + std::string( D.Value( W, 0 ) ) + " stands on " + std::string( On.substr( Wd.m_HeadBegin, Wd.m_End - Wd.m_HeadBegin ) ) + "; give it something else to stand on first" );
             }
+        // A lamp that sits on it would be left naming a part that is not there, and the checks would refuse the whole model
+        if( const record* pL = D.Record( "Light" ) ) if( const column* pOn = doc::Column( *pL, "On" ) )
+            for( auto& W : pL->m_Rows ) if( D.Value( W, pOn->m_First ) == Name )
+                return details::Fail( "the light " + std::string( D.Value( W, 0 ) ) + " sits on " + std::string(Name) + "; take the light away first (-Do delete -Kind light), or set its On to another part" );
         // A part inside it (it is a used file) that a hinge, a group or a part that takes away names: that is the person's choice too
         for( auto& L : details::s_PartLists )
             if( const record* pO = D.Record( L.m_pRecord ) ) if( const column* pC = doc::Column( *pO, L.m_pColumn ) )
@@ -605,6 +610,95 @@ namespace xparts_edit
         R.m_bOk = true; for( auto& L : Lists ) Sorted.insert( L.m_Line );
         for( auto L : Sorted ) R.m_Lines.push_back( L + 1 );
         R.m_Words = "part " + std::string(Name) + " is gone (" + std::to_string( Sorted.size() ) + " lines)";
+        return R;
+    }
+
+    //--------------------------------------------------------------------------------------------------------------------
+    // NEW LIGHT: one more line in Light, or the record itself when the model had no lamp (it stands after Hinge and before
+    // Group, where the format looks for it). The lamp is white-warm, strength 4, reach 5 m: a lantern. Set changes each value.
+    //   name "lamp", on the part "glass" (or "-" for none), at 0 1.2 0
+    //--------------------------------------------------------------------------------------------------------------------
+    inline result NewLight( doc& D, std::string_view Name, std::string_view On, std::string_view X, std::string_view Y, std::string_view Z, std::string_view MadeFor = {} )
+    {
+        result R; if( Stale( D, MadeFor, R ) ) return R;
+        if( !details::isIdentifier( Name ) ) return details::Fail( "'" + std::string(Name) + "' is not a name (letters, digits and _, not starting with a digit)" );
+        if( On.empty() ) On = "-";
+        if( On != "-" ) { const record* pP = D.Record( "Part" ); if( !pP || !D.Row( *pP, On ) ) return details::Fail( "there is no part called " + std::string(On) + " for the light to sit on (\"-\" for none)" ); }
+        for( auto V : { X, Y, Z } ) if( V.empty() || V.find( '"' ) != std::string_view::npos || V.find( '\n' ) != std::string_view::npos ) return details::Fail( "the place needs three values (numbers or formulas), without quotes" );
+        const record* pR = D.Record( "Light" );
+        if( pR && D.Row( *pR, Name ) ) return details::Fail( "a light called " + std::string(Name) + " is there already" );
+        if( pR && pR->m_Rows.size() >= 8 ) return details::Fail( "the model has 8 lights already; a model carries 8 at most" );
+        auto Q = []( std::string_view V ) { return "\"" + std::string(V) + "\""; };
+        if( pR && !pR->m_Rows.empty() )
+        {
+            std::string Line = " ";
+            for( auto& C : pR->m_Columns )
+            {
+                Line += ' ';
+                if(      C.m_Name == "Name" )      Line += Q( Name );
+                else if( C.m_Name == "On" )        Line += Q( On );
+                else if( C.m_Name == "At" )        Line += Q( X ) + " " + Q( Y ) + " " + Q( Z );
+                else if( C.m_Name == "Color" )     Line += "\"1\" \"0.85\" \"0.6\"";
+                else if( C.m_Name == "Intensity" ) Line += "\"4\"";
+                else if( C.m_Name == "Radius" )    Line += "\"5\"";
+                else return details::Fail( "the Light record has a column '" + C.m_Name + "' this edit does not know" );
+                Line += ' ';
+            }
+            while( !Line.empty() && Line.back() == ' ' ) Line.pop_back();
+            Line += '\n';
+            const std::size_t After = pR->m_Rows.back().m_Line, Header = pR->m_Header, Count = pR->m_Rows.size();
+            if( D.m_Lines[After].empty() || D.m_Lines[After].back() != '\n' ) D.m_Lines[After] += '\n';
+            D.m_Lines.insert( D.m_Lines.begin() + After + 1, Line );
+            details::SetCount( D, Header, Count + 1 );
+            D.Index();
+            R.m_Lines = { Header + 1, After + 2 };
+        }
+        else
+        {
+            if( pR ) return details::Fail( "the file's Light record is empty: take it out of the text first" );
+            const record* pG = D.Record( "Group" );
+            std::size_t At = pG ? pG->m_Header : D.m_Lines.size();
+            if( !pG && !D.m_Lines.empty() && ( D.m_Lines.back().empty() || D.m_Lines.back().back() != '\n' ) ) D.m_Lines.back() += '\n';
+            std::vector<std::string> New;
+            if( !pG && !D.m_Lines.empty() && doc::isRowLine( D.m_Lines.back() ) ) New.push_back( "\n" );
+            New.push_back( "[ Light : 1 ]\n" );
+            New.push_back( "{ Name:s  On:s  At:sss  Color:sss  Intensity:s  Radius:s }\n" );
+            New.push_back( "  " + Q( Name ) + "  " + Q( On ) + "  " + Q( X ) + " " + Q( Y ) + " " + Q( Z ) + "  \"1\" \"0.85\" \"0.6\"  \"4\"  \"5\"\n" );
+            if( pG ) New.push_back( "\n" );
+            const std::size_t First = At + ( New[0] == "\n" ? 1 : 0 );
+            D.m_Lines.insert( D.m_Lines.begin() + At, New.begin(), New.end() );
+            D.Index();
+            R.m_Lines = { First + 1, First + 2, First + 3 };
+        }
+        R.m_bOk = true;
+        R.m_Words = "a new light " + std::string(Name) + ( On == "-" ? std::string() : " on " + std::string(On) ) + " at " + std::string(X) + " " + std::string(Y) + " " + std::string(Z) + ": warm white, strength 4, reach 5 m";
+        return R;
+    }
+
+    //--------------------------------------------------------------------------------------------------------------------
+    // DELETE A LIGHT: its line, and the record with it when it was the model's only lamp (a record of none is not written).
+    //--------------------------------------------------------------------------------------------------------------------
+    inline result DeleteLight( doc& D, std::string_view Name, std::string_view MadeFor = {} )
+    {
+        result R; if( Stale( D, MadeFor, R ) ) return R;
+        const record* pR = D.Record( "Light" );    if( !pR ) return details::Fail( "the model has no light" );
+        const row*    pW = D.Row( *pR, Name );     if( !pW ) return details::Fail( "there is no light called " + std::string(Name) );
+        const std::size_t Line = pW->m_Line, Header = pR->m_Header;
+        if( pR->m_Rows.size() > 1 )
+        {
+            details::SetCount( D, Header, pR->m_Rows.size() - 1 );
+            D.m_Lines.erase( D.m_Lines.begin() + Line );
+            R.m_Lines = { Header + 1, Line + 1 };
+        }
+        else
+        {
+            std::size_t End = Line + 1;
+            if( End < D.m_Lines.size() && doc::Trimmed( D.m_Lines[End] ).empty() ) ++End;        // the empty line that set it apart
+            for( std::size_t i = Header; i < End; ++i ) R.m_Lines.push_back( i + 1 );
+            D.m_Lines.erase( D.m_Lines.begin() + Header, D.m_Lines.begin() + End );
+        }
+        D.Index();
+        R.m_bOk = true; R.m_Words = "the light " + std::string(Name) + " is gone";
         return R;
     }
 

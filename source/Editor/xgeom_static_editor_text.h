@@ -36,6 +36,10 @@ namespace xgeom_static_editor
                 const std::string Mat = So.m_iMaterial >= 0 && So.m_iMaterial < static_cast<std::int32_t>(S.m_Materials.size()) ? S.m_Materials[So.m_iMaterial].m_Name : std::string("-");
                 Out += std::format("  {:<{}}  x {:7.3f} to {:7.3f}   y {:7.3f} to {:7.3f}   z {:7.3f} to {:7.3f}   {}\n", So.m_Name, Width, Box.m_Min[0], Box.m_Max[0], Box.m_Min[1], Box.m_Max[1], Box.m_Min[2], Box.m_Max[2], Mat);
             }
+            // The lamps the model carries, as they come out with the sliders where they stand
+            for (auto& L : M.m_Lights)
+                Out += std::format("  light {}{}: at {:.3f} {:.3f} {:.3f}, colour {:.2f} {:.2f} {:.2f}, strength {:.3g}, reach {:.3g} m\n", L.m_Name, L.m_On.empty() || L.m_On == "-" ? std::string() : " on " + L.m_On
+                                   , L.m_At[0], L.m_At[1], L.m_At[2], L.m_Color[0], L.m_Color[1], L.m_Color[2], L.m_Intensity, L.m_Radius);
             return Out;
         }
 

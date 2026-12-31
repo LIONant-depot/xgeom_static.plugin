@@ -7,6 +7,7 @@
 //   - an edit made for an older revision of the file is refused with nothing written (-Rev),
 //   - each edit is one step of Undo, which puts the file's bytes back as they were.
 // What the edit did and what the checker says afterwards is kept for PartsEditInfo; a command that worked answers nothing.
+#include <sstream>
 #include "plugins/xgeom_static.plugin/source/Editor/xparts_edit.h"
 #include "plugins/xgeom_static.plugin/source/Editor/xparts_writer.h"
 #include "plugins/xgeom_static.plugin/source/Editor/xgeom_static_editor_text.h"
@@ -43,13 +44,14 @@ namespace xgeom_static_editor
             return "Changes the model's parts file by one named edit (undoable; only the lines concerned are rewritten). "
                    "Usage: PartsEdit -Do set -Record Part -Row shelf -Column Size -Index 2 -Text \"depth - 0.2\" | "
                    "-Do rename -Kind part|input -Name leg -To post | -Do copy -Name shelf -To shelf2 | -Do delete -Name backbd | "
+                   "-Do light -Name lamp [-On glass] [-At \"0 1.2 0\"] (a new lamp: warm white, strength 4, reach 5 m; set changes it, as -Record Light -Row lamp -Column Radius -Text 7) | -Do delete -Kind light -Name lamp | "
                    "-Do input -Name slats -Value 3 -Min 2 -Max 4 [-Step 1] [-Help \"how many boards\"] (a new slider, which nothing uses until a formula names it). "
                    "With -Rev <revision of PartsRevision> the edit is refused when the file has changed since. PartsEditInfo says what it did";
         }
 
         void RegisterArguments() noexcept override
         {
-            m_hDo     = m_Parser.addOption("Do",     "set, rename, copy, delete or input", true, 1);
+            m_hDo     = m_Parser.addOption("Do",     "set, rename, copy, delete, input or light", true, 1);
             m_hValue  = m_Parser.addOption("Value",  "input: the new slider's value", false, 1);
             m_hMin    = m_Parser.addOption("Min",    "input: its lowest value", false, 1);
             m_hMax    = m_Parser.addOption("Max",    "input: its highest value", false, 1);
@@ -60,9 +62,11 @@ namespace xgeom_static_editor
             m_hColumn = m_Parser.addOption("Column", "set: the column, as Size, Pos, Value or Formula", false, 1);
             m_hIndex  = m_Parser.addOption("Index",  "set: which of a column's three values, 0 to 2 (0 when left out)", false, 1);
             m_hText   = m_Parser.addOption("Text",   "set: the new value or formula", false, 1);
-            m_hKind   = m_Parser.addOption("Kind",   "rename: part or input (a part and an input may carry the same name)", false, 1);
+            m_hKind   = m_Parser.addOption("Kind",   "rename: part or input (a part and an input may carry the same name); delete: light for a lamp (part when left out)", false, 1);
             m_hName   = m_Parser.addOption("Name",   "rename, copy, delete: the part or input it is about", false, 1);
             m_hTo     = m_Parser.addOption("To",     "rename, copy: the new name", false, 1);
+            m_hOn     = m_Parser.addOption("On",     "light: the part the lamp sits on (it turns with that part's hinge); none when left out", false, 1);
+            m_hAt     = m_Parser.addOption("At",     "light: where it is, three values in one text, as \"0 1.2 0\" (metres, y up from the floor); 0 1 0 when left out", false, 1);
             m_hRev    = m_Parser.addOption("Rev",    "The revision of the file this edit was made for", false, 1);
         }
 
@@ -111,14 +115,24 @@ namespace xgeom_static_editor
             else if (Do == "delete")
             {
                 if (Name.empty()) return "PartsEdit: delete needs -Name";
-                R = xparts_edit::DeletePart(D, Name, Rev);
+                const std::string Kind = Arg(m_hKind);
+                if (!Kind.empty() && Kind != "part" && Kind != "light") return "PartsEdit: delete takes -Kind part or -Kind light";
+                R = Kind == "light" ? xparts_edit::DeleteLight(D, Name, Rev) : xparts_edit::DeletePart(D, Name, Rev);
             }
             else if (Do == "input")
             {
                 if (Name.empty() || Arg(m_hValue).empty() || Arg(m_hMin).empty() || Arg(m_hMax).empty()) return "PartsEdit: input needs -Name, -Value, -Min and -Max";
                 R = xparts_edit::NewInput(D, Name, Arg(m_hValue), Arg(m_hMin), Arg(m_hMax), Arg(m_hStep), Arg(m_hHelp), Rev);
             }
-            else return std::format("PartsEdit: -Do '{}' is not set, rename, copy, delete or input", Do);
+            else if (Do == "light")
+            {
+                if (Name.empty()) return "PartsEdit: light needs -Name";
+                std::string At = Arg(m_hAt); if (At.empty()) At = "0 1 0";
+                std::vector<std::string> V; { std::istringstream In(At); for (std::string W; In >> W;) V.push_back(W); }
+                if (V.size() != 3) return std::format("PartsEdit: -At \"{}\" is not three values with spaces between (a formula is written without spaces: gy+0.2)", At);
+                R = xparts_edit::NewLight(D, Name, Arg(m_hOn), V[0], V[1], V[2], Rev);
+            }
+            else return std::format("PartsEdit: -Do '{}' is not set, rename, copy, delete, input or light", Do);
 
             if (!R) return "PartsEdit: " + R.m_Words;
             const std::string After = D.Text();
@@ -140,7 +154,7 @@ namespace xgeom_static_editor
             m_Box.m_Checker = xparts_writer::Check(W);
         }
 
-        xcmdline::parser::handle m_hDo, m_hRecord, m_hRow, m_hColumn, m_hIndex, m_hText, m_hKind, m_hName, m_hTo, m_hRev, m_hValue, m_hMin, m_hMax, m_hStep, m_hHelp;
+        xcmdline::parser::handle m_hDo, m_hRecord, m_hRow, m_hColumn, m_hIndex, m_hText, m_hKind, m_hName, m_hTo, m_hRev, m_hValue, m_hMin, m_hMax, m_hStep, m_hHelp, m_hOn, m_hAt;
     };
 
     // The words of the views that only read: the same file as nodes and wires, and why a value is what it is.

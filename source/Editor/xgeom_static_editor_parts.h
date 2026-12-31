@@ -293,6 +293,132 @@ namespace xgeom_static_editor
             ImGui::PopStyleColor();
         }
 
+        // THE LAMPS of the model (the file's Light record). A value written as a plain number is a control here; one written as a
+        // formula shows what it comes to, and is changed in the text. While a control is held the lamp in the picture follows; when
+        // it is let go the change becomes PartsEdit lines (-> what to run, as one step of undo), as a person or a test would type them.
+        static std::string LampNumber(float V) noexcept
+        {
+            std::string S = std::format("{:.3f}", V);
+            while (S.back() == '0') S.pop_back();
+            if (S.back() == '.') S.pop_back();
+            return S == "-0" ? std::string("0") : S;
+        }
+        std::vector<std::string> DrawLamps(const xgeom_static::descriptor& Desc) noexcept
+        {
+            std::vector<std::string> Run;
+            if (!m_Why.empty() || !ImGui::CollapsingHeader("Lamps", ImGuiTreeNodeFlags_DefaultOpen)) return Run;
+            const xparts::model Now = Whole(Desc);       // (a copy: a control below changes the source the model is worked out from)
+            auto Plain = [](const std::string& T, float& V) { char* pEnd = nullptr; V = std::strtof(T.c_str(), &pEnd); return !T.empty() && pEnd == T.c_str() + T.size(); };
+            auto Changed = [&](const std::string& Lamp, const char* pColumn, int Index, std::string& Cell, float V)
+            {
+                Cell = LampNumber(V); m_bWhole = false;
+                m_LampEdits[std::format("{}|{}|{}", Lamp, pColumn, Index)] = Cell;
+            };
+            const float Full = ImGui::GetContentRegionAvail().x, LabelW = std::min(Full * 0.34f, 160.0f), Gap = ImGui::GetStyle().ItemInnerSpacing.x;
+            m_LampControls.clear();
+            auto Seen = [&](std::string What) { const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax(); m_LampControls.push_back({ std::move(What), { a.x, a.y, b.x, b.y } }); };
+            ImGui::PushID("PartsLamps");
+            if (m_Source.m_Lights.empty()) ImGui::TextDisabled("This model carries no lamp.");
+            for (auto& L : m_Source.m_Lights)
+            {
+                ImGui::PushID(L.m_Name.c_str());
+                const xparts::light_at* pNow = nullptr; for (auto& A : Now.m_Lights) if (A.m_Name == L.m_Name) pNow = &A;
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(L.m_Name.c_str());
+                if (!L.m_On.empty() && L.m_On != "-") { ImGui::SameLine(); ImGui::TextDisabled("on %s", L.m_On.c_str()); }
+                ImGui::SameLine(Full - ImGui::GetFrameHeight());
+                if (ImGui::Button("x", ImVec2(ImGui::GetFrameHeight(), 0))) Run.push_back(std::format("PartsEdit -Do delete -Kind light -Name {}", L.m_Name));
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Take this lamp away");
+                Seen(L.m_Name + " away");
+
+                // One value: a control when the file has a plain number, else what the formula comes to
+                auto Cell = [&](const char* pId, const char* pColumn, int Index, std::string& Text, float Shown, float Min, float Max, float Speed, float Width, const char* pForm)
+                {
+                    float V = 0; ImGui::SetNextItemWidth(Width);
+                    if (Plain(Text, V))
+                    {
+                        if (ImGui::DragFloat(pId, &V, Speed, Min, Max, pForm, ImGuiSliderFlags_AlwaysClamp)) Changed(L.m_Name, pColumn, Index, Text, V);
+                    }
+                    else
+                    {
+                        ImGui::BeginDisabled(); float S = Shown; ImGui::DragFloat(pId, &S, 0.0f, 0.0f, 0.0f, pForm); ImGui::EndDisabled();
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s\na formula of the file: it follows the sliders, and is changed in the text", Text.c_str());
+                    }
+                    Seen(std::format("{} {}{} = {}{}", L.m_Name, pColumn, std::string_view(pColumn) == "At" ? std::format("[{}]", Index) : std::string(), Text
+                                     , Plain(Text, V) ? std::string() : std::format(" (a formula, {} now)", LampNumber(Shown))));
+                };
+                auto Label = [&](const char* pText) { ImGui::AlignTextToFramePadding(); ImGui::TextDisabled("%s", pText); ImGui::SameLine(LabelW); };
+                const float Wide = std::max(40.0f, Full - LabelW), Third = std::max(20.0f, (Wide - 2 * Gap) / 3.0f);
+
+                Label("colour");
+                {
+                    float C[3] = {}; const bool bPlain = Plain(L.m_Color[0], C[0]) & Plain(L.m_Color[1], C[1]) & Plain(L.m_Color[2], C[2]);
+                    if (bPlain)
+                    {
+                        ImGui::SetNextItemWidth(Wide);
+                        if (ImGui::ColorEdit3("##colour", C, ImGuiColorEditFlags_Float))
+                            for (int i = 0; i < 3; ++i) if (LampNumber(std::clamp(C[i], 0.0f, 1.0f)) != L.m_Color[i]) Changed(L.m_Name, "Color", i, L.m_Color[i], std::clamp(C[i], 0.0f, 1.0f));
+                    }
+                    else
+                    {
+                        const ImVec4 Col = pNow ? ImVec4(pNow->m_Color[0], pNow->m_Color[1], pNow->m_Color[2], 1.0f) : ImVec4(0, 0, 0, 1);
+                        ImGui::ColorButton("##colour", Col, ImGuiColorEditFlags_NoTooltip, ImVec2(Wide, ImGui::GetFrameHeight()));
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s  %s  %s\na formula of the file: it follows the sliders, and is changed in the text", L.m_Color[0].c_str(), L.m_Color[1].c_str(), L.m_Color[2].c_str());
+                    }
+                    Seen(std::format("{} Color = {} {} {}{}", L.m_Name, L.m_Color[0], L.m_Color[1], L.m_Color[2], bPlain ? "" : " (a formula)"));
+                }
+                Label("strength"); Cell("##strength", "Intensity", 0, L.m_Intensity, pNow ? pNow->m_Intensity : 0.0f, 0.01f, 100.0f, 0.05f, Wide, "%.2f");
+                Label("reach");    Cell("##reach",    "Radius",    0, L.m_Radius,    pNow ? pNow->m_Radius    : 0.0f, 0.05f, 50.0f,  0.05f, Wide, "%.2f m");
+                Label("place");
+                for (int i = 0; i < 3; ++i)
+                {
+                    ImGui::PushID(i);
+                    Cell("##at", "At", i, L.m_At[i], pNow ? pNow->m_At[i] : 0.0f, i == 1 ? 0.0f : -1000.0f, 1000.0f, 0.01f, Third, i == 0 ? "x %.2f" : i == 1 ? "y %.2f" : "z %.2f");
+                    ImGui::PopID();
+                    if (i < 2) ImGui::SameLine(0.0f, Gap);
+                }
+                ImGui::PopID();
+            }
+
+            // A new lamp: over the part that is picked and sitting on it, or over the whole model
+            ImGui::BeginDisabled(m_Source.m_Lights.size() >= 8 || !Now.m_Errors.empty() || Now.m_Solids.empty());
+            const bool bOnPart = PartIndex(m_Picked) >= 0;
+            if (ImGui::Button(bOnPart ? std::format("Add a lamp on {}", m_Picked).c_str() : "Add a lamp"))
+            {
+                xparts::box Box; bool bAny = false;
+                for (auto& So : Now.m_Solids)
+                {
+                    if (So.m_Corners.empty() || (bOnPart && !isPicked(So))) continue;
+                    if (!bAny) { Box.m_Min = Box.m_Max = So.m_Corners[0].m_Pos; bAny = true; }
+                    for (auto& C : So.m_Corners) Box.Add(C.m_Pos);
+                }
+                std::string Name = "lamp";
+                for (int n = 2; std::any_of(m_Source.m_Lights.begin(), m_Source.m_Lights.end(), [&](auto& L) { return L.m_Name == Name; }); ++n) Name = std::format("lamp{}", n);
+                if (bAny) Run.push_back(std::format("PartsEdit -Do light -Name {}{} -At \"{} {} {}\"", Name, bOnPart ? " -On " + m_Picked : std::string()
+                                                    , LampNumber((Box.m_Min[0] + Box.m_Max[0]) * 0.5f), LampNumber(Box.m_Max[1] + 0.1f), LampNumber((Box.m_Min[2] + Box.m_Max[2]) * 0.5f)));
+            }
+            ImGui::EndDisabled();
+            Seen("add a lamp");
+            if (m_Source.m_Lights.size() >= 8 && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("A model carries 8 lamps at most: each one costs in every level it is placed in");
+            ImGui::PopID();
+
+            // Let go: every value that was moved becomes its line
+            if (!m_LampEdits.empty() && !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            {
+                for (auto& [Key, Text] : m_LampEdits)
+                {
+                    const auto a = Key.find('|'), b = Key.rfind('|');
+                    Run.push_back(std::format("PartsEdit -Do set -Record Light -Row {} -Column {} -Index {} -Text {}", Key.substr(0, a), Key.substr(a + 1, b - a - 1), Key.substr(b + 1), Text));
+                }
+                m_LampEdits.clear();
+            }
+            if (!Run.empty()) m_bLoaded = false;        // the rows are read again from the file, whatever the edit answers
+            return Run;
+        }
+        struct lamp_control { std::string m_What; std::array<float, 4> m_Rect; };
+        std::vector<lamp_control>          m_LampControls;  // the controls of the Lamps section as it was last drawn, for a test's mouse
+        std::map<std::string, std::string> m_LampEdits;     // lamp|column|index -> the value a control was moved to and not yet let go
+
         void Evaluate(const xgeom_static::descriptor& Desc) noexcept
         {
             std::map<std::string, float> Sliders;

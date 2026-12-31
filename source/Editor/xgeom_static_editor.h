@@ -384,6 +384,15 @@ namespace xgeom_static_editor
             }
             return Out;
         } };
+        xeditor::lambda_query_cmd m_PartsLamps{ m_Undo, "PartsLamps", "The Lamps section of the model's panel as it was last drawn: each control, the value the file has for it, and where it is on the screen (left, top, right, bottom). PartsDescribe says where each lamp is and how it shines; PartsEdit changes one. Usage: PartsLamps", [this]() -> std::string
+        {
+            if (!m_Document.m_pDescriptor) return "PartsLamps: nothing loaded";
+            if (!parts_panel::IsParts(static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor).m_ImportAsset)) return "PartsLamps: this model is not made from a parts file";
+            if (m_Parts.m_LampControls.empty()) return "PartsLamps: the Lamps section is not drawn (the Description panel is hidden, or the section is folded)";
+            std::string Out;
+            for (auto& C : m_Parts.m_LampControls) Out += std::format("{}   at {:.0f} {:.0f} {:.0f} {:.0f}\n", C.m_What, C.m_Rect[0], C.m_Rect[1], C.m_Rect[2], C.m_Rect[3]);
+            return Out;
+        } };
         xeditor::lambda_query_cmd m_PartsMaterials{ m_Undo, "PartsMaterials", "The materials of the model's parts file and what each wears, then every material instance of the project that a file can name in the Path column of its Material record (the model then wears that material, with its textures, in place of a plain colour). Usage: PartsMaterials", [this]() -> std::string
         {
             // the project's own material instances by name, and how often each name is there (the same rule as FindProjectMaterial)
@@ -772,6 +781,14 @@ namespace xgeom_static_editor
             const auto Change = m_Parts.Draw(Desc, [this] { return m_Document.Snapshot(); });
             m_Parts.DrawMaterialNotes();
             if (Change != parts_panel::change::none) AfterPartsChange(Change);
+            // (after the sliders: AfterPartsChange may have put the descriptor back, and Desc is not valid past that)
+            if (m_Document.m_pDescriptor)
+                if (const auto Run = m_Parts.DrawLamps(static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor)); !Run.empty())
+                {
+                    for (auto& Line : Run) xeditor::LogConsole(Line, xeditor::log_source::User);
+                    if (Run.size() == 1) { if (auto Err = m_Undo.Execute(Run[0]); !Err.empty()) xeditor::NotifyToast(Err); }
+                    else if (!xeditor::RunGroup(m_Undo, "Lamp", Run)) xeditor::NotifyToast("the lamp could not be changed: the console says why");
+                }
         }
 
         // A slider moved or was let go, in its row or by a handle in the picture
