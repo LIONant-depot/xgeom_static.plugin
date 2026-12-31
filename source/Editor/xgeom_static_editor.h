@@ -961,10 +961,12 @@ namespace xgeom_static_editor
             }
             if (m_FailedBanner.empty()) return;
             auto& DL = *ImGui::GetWindowDrawList();
-            const float H = ImGui::GetTextLineHeight() + 12.0f;
+            // as many lines as the window's width asks for: in a narrow window the sentence goes on below, it is not cut
+            const float Wrap = std::max(Avail.x - 16.0f, 40.0f);
+            const float H = ImGui::CalcTextSize(m_FailedBanner.c_str(), nullptr, false, Wrap).y + 12.0f;
             DL.AddRectFilled(Min, ImVec2(Min.x + Avail.x, Min.y + H), IM_COL32(170, 30, 30, 235));
             DL.PushClipRect(Min, ImVec2(Min.x + Avail.x, Min.y + H), true);
-            DL.AddText(ImVec2(Min.x + 8.0f, Min.y + 6.0f), IM_COL32(255, 255, 255, 255), m_FailedBanner.c_str());
+            DL.AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(Min.x + 8.0f, Min.y + 6.0f), IM_COL32(255, 255, 255, 255), m_FailedBanner.c_str(), nullptr, Wrap);
             DL.PopClipRect();
         }
         int         m_FailedBannerTick = -1;
