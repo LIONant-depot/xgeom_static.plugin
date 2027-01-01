@@ -140,6 +140,11 @@ namespace xgeom_static_editor
             m_Box.m_Last     = R.m_Words + (R.m_Lines.empty() ? std::string{} : (R.m_Lines.size() == 1 ? "; line " : "; lines ") + edit_box::Lines(R.m_Lines));
             m_Box.m_Checker  = xparts_writer::Check(Path);
             m_Box.m_bCompile = After != Before;
+            {   // the receipt: what changed, and what the checker says about the file now (its first line; PartsEditInfo has all)
+                std::string First = m_Box.m_Checker.substr(0, m_Box.m_Checker.find('\n'));
+                if (First.empty() && !m_Box.m_Checker.empty()) { const auto b = m_Box.m_Checker.find_first_not_of("\n"); First = b == std::string::npos ? std::string{} : m_Box.m_Checker.substr(b, m_Box.m_Checker.find('\n', b) - b); }
+                m_Receipt = std::format("ok: {}; checked the file: {}", m_Box.m_Last, m_Box.m_Checker.empty() ? std::string("good") : "NOT good, " + First);
+            }
             return {};
         }
 

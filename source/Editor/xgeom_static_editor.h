@@ -161,7 +161,7 @@ namespace xgeom_static_editor
     struct parts_param_cmd : xundo::command_base
     {
         xeditor::descriptor_document&   m_Doc;
-        std::function<std::string(const std::string&, const float*)> m_Check;
+        std::function<std::string(const std::string&, const float*, std::string&)> m_Check;      // refusal, or empty and the receipt
         parts_param_cmd(xundo::system& System, xeditor::descriptor_document& Doc) noexcept : command_base(System, "SetPartsParameter", nullptr), m_Doc(Doc) { RegisterArguments(); }
         const char* getCommandHelp() const noexcept override { return "Sets a parameter of the model's parts file (undoable). Usage: SetPartsParameter -Name text -Value number, or -Value file for the file's own value"; }
         void RegisterArguments() noexcept override
@@ -176,15 +176,17 @@ namespace xgeom_static_editor
             if (!m_Doc.m_pDescriptor) return "SetPartsParameter: nothing loaded";
             auto& List = static_cast<xgeom_static::descriptor&>(*m_Doc.m_pDescriptor).m_PartsParams;
             auto  It   = std::find_if(List.begin(), List.end(), [&](auto& E) { return E.m_Name == Name; });
-            if (Value == "file") { if (m_Check) if (auto Why = m_Check(Name, nullptr); !Why.empty()) return Why; if (It != List.end()) List.erase(It); }
+            std::string Receipt;
+            if (Value == "file") { if (m_Check) if (auto Why = m_Check(Name, nullptr, Receipt); !Why.empty()) return Why; if (It != List.end()) List.erase(It); }
             else
             {
                 float V = 0;
                 if (auto [p, Ec] = std::from_chars(Value.data(), Value.data() + Value.size(), V); Ec != std::errc{} || p != Value.data() + Value.size()) return std::format("SetPartsParameter: '{}' is not a number", Value);
-                if (m_Check) if (auto Why = m_Check(Name, &V); !Why.empty()) return Why;
+                if (m_Check) if (auto Why = m_Check(Name, &V, Receipt); !Why.empty()) return Why;
                 if (It != List.end()) It->m_Value = V; else List.push_back({ Name, V });
             }
             m_Doc.m_bDirty = true;
+            m_Receipt = std::move(Receipt);
             return {};
         }
         void BackupCurrenState(xundo::undo_file& File) noexcept override { xeditor::WriteString(File, m_Doc.Snapshot()); }
@@ -329,22 +331,27 @@ namespace xgeom_static_editor
         // out, drawn flat over the preview); letting go makes the edit one undo step and starts the compile that replaces the picture.
         parts_panel     m_Parts;
         parts_param_cmd m_SetPartsParam{ m_Undo, m_Document };
-        bool m_bSetPartsParamChecked = (m_SetPartsParam.m_Check = [this](const std::string& Name, const float* pValue) -> std::string
+        bool m_bSetPartsParamChecked = (m_SetPartsParam.m_Check = [this](const std::string& Name, const float* pValue, std::string& Receipt) -> std::string
         {
             auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
-            if (!parts_panel::IsParts(Desc.m_ImportAsset)) return "SetPartsParameter: nothing was changed. This model is not made from a parts file (PartsText gives it one)";
+            if (!parts_panel::IsParts(Desc.m_ImportAsset)) return "rejected: nothing was changed. This model is not made from a parts file (PartsText gives it one)";
             m_Parts.Sync(PartsFilePath(Desc));
-            if (!m_Parts.m_Why.empty()) return "SetPartsParameter: nothing was changed. The parts file does not read: " + m_Parts.m_Why;
+            if (!m_Parts.m_Why.empty()) return "rejected: nothing was changed. The parts file does not read: " + m_Parts.m_Why;
             std::string Names;
             for (auto& P : m_Parts.m_Source.m_Params)
             {
                 Names += (Names.empty() ? "" : ", ") + P.m_Name;
                 if (P.m_Name != Name) continue;
                 if (pValue && (*pValue < P.m_Min || *pValue > P.m_Max))
-                    return std::format("SetPartsParameter: nothing was changed. {:g} is outside the range of '{}', {:g} to {:g}; it stays at {:g}", *pValue, Name, P.m_Min, P.m_Max, parts_panel::ValueOf(Desc, P));
+                    return std::format("rejected: nothing was changed. {:g} is outside the range of '{}', {:g} to {:g}; it stays at {:g}", *pValue, Name, P.m_Min, P.m_Max, parts_panel::ValueOf(Desc, P));
+                // the receipt, in the words every editor's edits use: ok, or at_limit when it now stands at an end of its range
+                const float Was = parts_panel::ValueOf(Desc, P), Now = pValue ? *pValue : P.m_Value;
+                const bool  bTop = Now >= P.m_Max, bBottom = Now <= P.m_Min;
+                Receipt = std::format("{}: {} = {:g}{} (was {:g}; {}{:g} to {:g})", bTop || bBottom ? "at_limit" : "ok", Name, Now, pValue ? "" : ", the file's value", Was
+                    , bTop ? "the top of " : bBottom ? "the bottom of " : "", P.m_Min, P.m_Max);
                 return {};
             }
-            return std::format("SetPartsParameter: nothing was changed. The file has no slider '{}'. Its sliders: {} (PartsSliders says their ranges)", Name, Names.empty() ? "none" : Names);
+            return std::format("rejected: nothing was changed. The file has no slider '{}'. Its sliders: {} (PartsSliders says their ranges)", Name, Names.empty() ? "none" : Names);
         }, true);
         ImVec2          m_PartsPicture = {};        // the size of the preview's picture when it was last drawn, for PickPart
         parts_pick_cmd  m_PickPart{ m_Undo, [this](float U, float V) { return PickPartAt(U, V); } };

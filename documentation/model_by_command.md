@@ -16,6 +16,9 @@ This page is all an AI needs. It assumes nothing else is known about xLION.
   ```
 
 - An empty answer means the command was done. A command that cannot be done answers in words what is wrong.
+- Some edits answer with a receipt when they are done. Its first word says how it went: `ok:` done as asked; `at_limit:` done,
+  and the value now stands at an end of its range; `clamped:` done with another value than asked. Anything else that an edit
+  answers means it was not done; `rejected:` is how the newer ones begin.
 - `help` lists every command with one line each. `help CreateAsset` says what one command takes.
 - Quotes keep spaces together: `-Name "garden table"`. The rules are in `documentation/Editors/command_line.md`.
 
@@ -230,11 +233,19 @@ that they differ, and `-Replace 1` takes the file's. A person sees the same in t
 
 ## 5. Change it
 
-Three ways, each one step of the editor's Undo. An edit that was done answers nothing; one that was not answers
-`nothing was changed` and why. A slider takes only a name the file has and a value inside its range (`PartsSliders` lists
-both): `SetPartsParameter -Name height -Value 9` answers `nothing was changed. 9 is outside the range of 'height', 1.5 to 3;
-it stays at 2.2`. `PartsEdit` does not judge the model: after one, `PartsEditInfo` says which lines changed and what the
-checker says about the file now, and `PartsMistakes` what the checks say about the model with its sliders.
+Three ways, each one step of the editor's Undo. Each answers with a receipt:
+
+```
+stool\SetPartsParameter -Name height -Value 2.6     ok: height = 2.6 (was 2.2; 1.5 to 3)
+stool\SetPartsParameter -Name height -Value 3       at_limit: height = 3 (was 2.6; the top of 1.5 to 3)
+stool\SetPartsParameter -Name height -Value 9       rejected: nothing was changed. 9 is outside the range of 'height', 1.5 to 3; it stays at 3
+stool\PartsEdit -Do set -Record Part -Row seat -Column Size -Index 1 -Text "0.04"
+                                                    ok: seat.Size[1] = 0.04; line 25; checked the file: good
+```
+
+A slider takes only a name the file has and a value inside its range (`PartsSliders` lists both). `PartsEdit` does what it is
+asked even when the model is then not good: its receipt says `checked the file: NOT good` with the first thing to correct,
+`PartsEditInfo` says all of it, and `PartsMistakes` what the checks say about the model with its sliders.
 
 | To | Do |
 |---|---|

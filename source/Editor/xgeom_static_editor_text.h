@@ -138,6 +138,7 @@ namespace xgeom_static_editor
             if (Why = m_Placed(D.wstring()); !Why.empty()) return "PartsText: " + Why;
             m_Doc.m_bDirty = true;
             m_Last = std::format("the text is in {} and the model is being made again; it is {}", parts_text::Narrow(D.filename().wstring()), Said);
+            m_Receipt = "ok: " + m_Last.substr(0, m_Last.find('\n'));
             return {};
         }
         void Undo(xundo::undo_file& File) noexcept override
