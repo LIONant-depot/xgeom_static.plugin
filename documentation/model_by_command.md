@@ -100,7 +100,7 @@ xeditorcli stool\PartsMistakes
 
 `PartsDescribe` lists every part as the model stands now. `PartsMistakes` says `good`, or what the checks refuse. It also
 warns about a material whose Path names no material of the project (the model is still made, in the plain colour); the
-panel shows the same line in amber.
+panel says the same under the sliders.
 `PartsSliders` lists every slider: where it stands, what the file says, its range and what it is for.
 
 As a picture:

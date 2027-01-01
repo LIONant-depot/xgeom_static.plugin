@@ -515,7 +515,6 @@ namespace xgeom_static_editor
                 // Three weights: red stops the model, amber is worth correcting, grey only tells
                 ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.78f, 0.3f, 1.0f));
                 for (auto& E : Now.m_Warnings) ImGui::TextWrapped("%s", E.c_str());
-                for (auto& E : m_ProjectWarnings) ImGui::TextWrapped("%s", E.c_str());     // what only the editor knows (a material the project has not)
                 ImGui::PopStyleColor();
                 for (auto& E : Now.m_Remarks) { ImGui::PushTextWrapPos(0.0f); ImGui::TextDisabled("%s", E.c_str()); ImGui::PopTextWrapPos(); }
                 if (Now.m_Errors.empty() && m_bLive)
@@ -608,7 +607,6 @@ namespace xgeom_static_editor
             if (!(P.m_Max > P.m_Min)) return {};
             return std::format(", at {:.3g}", std::clamp((Value - P.m_Min) / (P.m_Max - P.m_Min), 0.0f, 1.0f));
         }
-        std::vector<std::string> m_ProjectWarnings;       // set by the editor about once a second: warnings the checker cannot know
         std::string Mistakes(const xgeom_static::descriptor& Desc) noexcept
         {
             if (!m_Why.empty()) return m_Why;
