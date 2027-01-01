@@ -643,8 +643,10 @@ than it is thick. A round part that is shorter than thick (a disc, a wheel's rim
 One part can say otherwise with the Arg `grain`: `"1"` along the part, `"2"` across it, `"0"` as the texture lies. The Arg
 also gives a grain to one part of a material that has none.
 
-What is long is judged from the part's box in the model, so a flat board that lies askew (a brace at 45 degrees) is not
-followed yet: its grain runs along the nearer of the model's directions. A round part is followed however it is turned.
+A part with a grain is textured in its own directions, so a board that lies askew (a brace at 45 degrees) carries its
+grain along itself, and the texture stays on the part wherever the part stands. Two boards of wood that touch do not
+continue each other's pattern, as two real boards do not. A part without a grain is textured in the model's directions
+as before, so stones run on from one part to the next.
 
 ## Changing a model by named edits
 

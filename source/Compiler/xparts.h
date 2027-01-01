@@ -2478,33 +2478,29 @@ namespace xparts
             // All of it divided by the material's Size, the metres one repeat covers.
             std::vector<std::array<std::int32_t, 8>> Made( So.m_Corners.size(), std::array<std::int32_t, 8>{ -1, -1, -1, -1, -1, -1, -1, -1 } );      // by side, and by side with the texture turned
             // THE GRAIN. A texture with a grain (wood) has it along its width. On a part it must run along the part: along a spoke,
-            // a handle, a post, not round or across it. So where the part's long direction is the texture's height, the two are
-            // exchanged. "Long" is the longest side of the solid's box in the model for a flat side; for a round side it is
-            // the length along it, when that is more than its thickness (a disc or a rim keeps the grain round it). Which way is
-            // asked by the material (Grain 1) or the part's Arg grain (0 as the texture lies, 1 along, 2 across).
-            std::array<bool, 4> Along = { false, false, false, false }, Across = { false, false, false, false };     // by side: the long direction is the texture's height / its width
-            if( !So.m_Corners.empty() )
+            // a handle, a post, a brace, not round or across it. Which way is asked by the material (Grain 1) or by the part's
+            // Arg grain (0 as the texture lies, 1 along, 2 across).
+            // A flat side of such a part is textured in the PART's own directions, not the model's (so a board that lies askew
+            // carries its grain along itself, and the texture stays on the part wherever it stands): of the part's two directions
+            // in that face, the longer is the texture's width. A round side has the texture turned when the part is longer along
+            // it than it is thick; a disc or a rim keeps the grain round it.
+            // A vertex is made by the mapping it has: 0 to 2 the model's sides, 3 round, 4 to 6 the part's own sides, 7 round and turned.
+            bool RoundLonger = false;
             {
-                vec3 Lo = So.m_Corners[0].m_Pos, Hi = Lo; float U0 = 0, U1 = 0, V0 = 0, V1 = 0; bool bAny = false;
+                float U0 = 0, U1 = 0, V0 = 0, V1 = 0; bool bAny = false;
                 for( auto& Co : So.m_Corners )
                 {
-                    for( int c = 0; c < 3; ++c ) { Lo[c] = std::min( Lo[c], Co.m_Pos[c] ); Hi[c] = std::max( Hi[c], Co.m_Pos[c] ); }
                     if( !Co.m_isWrapped ) continue;
                     if( !bAny ) { U0 = U1 = Co.m_U; V0 = V1 = Co.m_V; bAny = true; }
                     U0 = std::min( U0, Co.m_U ); U1 = std::max( U1, Co.m_U ); V0 = std::min( V0, Co.m_V ); V1 = std::max( V1, Co.m_V );
                 }
-                const float E[3] = { Hi[0] - Lo[0], Hi[1] - Lo[1], Hi[2] - Lo[2] };
-                const int   L = ( E[0] >= E[1] && E[0] >= E[2] ) ? 0 : ( E[1] >= E[2] ? 1 : 2 );
-                // side 0 looks along X: width Z, height Y.  side 1 along Y: width X, height Z.  side 2 along Z: width X, height Y
-                Along[0] = L == 1; Across[0] = L == 2;
-                Along[1] = L == 2; Across[1] = L == 0;
-                Along[2] = L == 1; Across[2] = L == 0;
-                const bool Longer = ( V1 - V0 ) >= ( U1 - U0 ) / pi_v;       // (round it is pi times its thickness)
-                Along[3] = Longer; Across[3] = !Longer;
+                RoundLonger = ( V1 - V0 ) >= ( U1 - U0 ) / pi_v;       // (round it is pi times its thickness)
             }
+            const obox* pOwn = So.m_Boxes.size() == 1 ? &So.m_Boxes[0] : nullptr;       // (a tube has a box a stretch: its flat ends stay as they were)
+            int OwnGrain = 1;                                                           // set by the triangle that asks: 1 along, 2 across
             auto Vertex = [&]( int iCorner, int SideAndTurn, float PerMetre ) -> std::int32_t
             {
-                const int Side = SideAndTurn & 3; const bool Turned = SideAndTurn >= 4;
+                const int Side = SideAndTurn & 3; const bool Turned = SideAndTurn >= 4 && SideAndTurn < 7;      // (4 to 6: Side is the part's own side)
                 auto& Slot = Made[std::size_t( iCorner )][std::size_t( SideAndTurn )];
                 if( Slot >= 0 ) return Slot;
                 const auto& Co = So.m_Corners[std::size_t( iCorner )];
@@ -2515,7 +2511,15 @@ namespace xparts
                 Vx.m_BTN[0].m_Normal = xmath::fvec3( Co.m_Normal[0], Co.m_Normal[1], Co.m_Normal[2] );
                 Vx.m_nUVs            = 1;
                 Vx.m_UV[0]           = Side == 3 ? xmath::fvec2( Co.m_U, Co.m_V ) : Side == 1 ? xmath::fvec2( Co.m_Pos[0], Co.m_Pos[2] ) : Side == 0 ? xmath::fvec2( Co.m_Pos[2], Co.m_Pos[1] ) : xmath::fvec2( Co.m_Pos[0], Co.m_Pos[1] );
-                if( Turned ) Vx.m_UV[0] = xmath::fvec2( Vx.m_UV[0].m_Y, Vx.m_UV[0].m_X );
+                if( SideAndTurn == 7 ) Vx.m_UV[0] = xmath::fvec2( Co.m_V, Co.m_U );
+                else if( Turned )
+                {
+                    const int  s = Side, a = ( s + 1 ) % 3, b = ( s + 2 ) % 3;             // the part's directions in this face
+                    const bool aLong = pOwn->m_Half[a] >= pOwn->m_Half[b];
+                    const int  w = ( aLong == ( OwnGrain == 1 ) ) ? a : b, h = w == a ? b : a;
+                    const vec3 D = details::Sub( Co.m_Pos, pOwn->m_C );
+                    Vx.m_UV[0] = xmath::fvec2( details::Dot( D, pOwn->m_Axis[std::size_t( w )] ), details::Dot( D, pOwn->m_Axis[std::size_t( h )] ) );
+                }
                 Vx.m_UV[0]           = xmath::fvec2( Vx.m_UV[0].m_X * PerMetre, Vx.m_UV[0].m_Y * PerMetre );
                 Slot = std::int32_t( G.m_Vertex.size() );
                 G.m_Vertex.push_back( Vx );
@@ -2536,8 +2540,16 @@ namespace xparts
                 const bool  Round = So.m_Corners[T[0]].m_isWrapped && So.m_Corners[T[1]].m_isWrapped && So.m_Corners[T[2]].m_isWrapped;
                 const int   Side = Round ? 3 : ( ay >= ax && ay >= az ) ? 1 : ( ax >= az ? 0 : 2 );
                 const int   Grain = So.m_Grain >= 0 ? So.m_Grain : S.m_Materials[std::size_t( iMaterial )].m_Grain;
-                const bool  Turned = Grain == 1 ? Along[std::size_t( Side )] : Grain == 2 ? Across[std::size_t( Side )] : false;
-                for( int k = 0; k < 3; ++k ) F.m_iVertex[k] = Vertex( int( T[k] ), Side + ( Turned ? 4 : 0 ), PerMetre );
+                int Mapping = Side;
+                if( Grain > 0 && Round ) Mapping = ( ( Grain == 1 ) == RoundLonger ) ? 7 : 3;
+                else if( Grain > 0 && pOwn )
+                {
+                    // the part's own side this triangle faces
+                    const float d0 = std::abs( details::Dot( N, pOwn->m_Axis[0] ) ), d1 = std::abs( details::Dot( N, pOwn->m_Axis[1] ) ), d2 = std::abs( details::Dot( N, pOwn->m_Axis[2] ) );
+                    Mapping = 4 + ( ( d0 >= d1 && d0 >= d2 ) ? 0 : ( d1 >= d2 ? 1 : 2 ) );
+                    OwnGrain = Grain;
+                }
+                for( int k = 0; k < 3; ++k ) F.m_iVertex[k] = Vertex( int( T[k] ), Mapping, PerMetre );
                 F.m_Plane.m_Normal = xmath::fvec3( N[0], N[1], N[2] );
                 F.m_Plane.m_D      = -details::Dot( N, A );
                 G.m_Facet.push_back( F );
