@@ -141,6 +141,23 @@ no material of its own yet and plain colours are all there is: make one (the nex
 
 ### A material of your own, from three pictures
 
+The short way is one line:
+
+```
+xeditorcli MakeMaterial -Name "Parts oak" -Color Assets/Wood/oak_colour.png -Normal Assets/Wood/oak_normal.png -ORME Assets/Wood/oak_orme.png
+xeditorcli MaterialStatus -Name "Parts oak"
+```
+
+`MakeMaterial` answers at once and works on while the editor runs; `MaterialStatus` answers `working` with the step it is
+at, then `done` with the material's id, or `failed` with the step and what the editor answered. Only `-Color` is needed:
+without `-Normal` the surface is flat, without `-ORME` the material keeps its own roughness. `-ORME` is one picture with
+occlusion, roughness, metal and emissive in its red, green, blue and alpha. The pictures must lie in the project's folder;
+one outside it is refused, so copy it in first. A name the project already has is refused. `-Source` and `-Licence` write
+where the pictures come from into the project's `MATERIALS.md`. It is not one step of Undo: to take a material away again,
+delete it and its textures ("Parts oak colour", "... normal", "... ORME") in the Asset Browser.
+
+The long way does the same by hand, and is how to change one of them afterwards:
+
 A parts file names a material of the project. When the project has none that fits, make one: three textures (colour, normal, and
 one that holds roughness and metal), then a material that uses them. Every step is a command, and a material made this way can be
 named in a parts file like any other. Ids are yours to choose (16 hex digits, odd, not in use); `<lib>` is the library's id.
