@@ -18,10 +18,10 @@ then complains about what should have been in it. `Parts`, `Param`, `Material` a
 
 | Record | Columns | What it is |
 |---|---|---|
-| `Parts` (always 1 line) | `Name:s Version:d Size:sss Triangles:d` | The model's name, the format's version (write 4), the size the whole must measure along X, Y, Z (formulas; "0" means not checked), and the most triangles it may have (0 = no limit) |
+| `Parts` (always 1 line) | `Name:s Version:d Size:sss Triangles:d` | The model's name, the format's version (write 4, or 5 when a material has a grain: version 5 adds the `Grain` column to `Material`), the size the whole must measure along X, Y, Z (formulas; "0" means not checked), and the most triangles it may have (0 = no limit) |
 | `Param` | `Name:s Value:f Min:f Max:f Step:f Help:s` | A number a person may change later with a slider. Use it in formulas by its name. `Step` says which values the slider stops at: `0` any value, `1` whole steps from `Min` (use it for every count: seats, legs, a 0 or 1 switch), `0.05` every 5 cm. A value that is not on a step is moved to the nearest one |
 | `Value` | `Name:s Formula:s` | A name for a formula, worked out once. Use it in other formulas by its name |
-| `Material` | `Name:s Path:s Size:f` (`Size` from version 3) | A short name for a material. `Path` is empty, or the name of one of the project's own material instances (one a person made, in the project's folders): the model then wears that material, with its textures. A name the project does not have, or has twice, is said in the editor and the `Finish` colour is used. `Size` is how many metres one repeat of the material's texture covers (1 in a file older than version 3) |
+| `Material` | `Name:s Path:s Size:f Grain:d` (`Size` from version 3, `Grain` from version 5: 1 for a material with a grain like wood, 0 for one without, see "The grain of wood") | A short name for a material. `Path` is empty, or the name of one of the project's own material instances (one a person made, in the project's folders): the model then wears that material, with its textures. A name the project does not have, or has twice, is said in the editor and the `Finish` colour is used. `Size` is how many metres one repeat of the material's texture covers (1 in a file older than version 3) |
 | `Finish` | `Material:s Color:fff Rough:f Metal:f` (`Glow:f Opacity:f` after them from version 4) | Optional, right after `Material`: how a material looks. Colour as three numbers from 0 to 1 (red green blue, as picked on a screen), how rough from 0 (mirror) to 1 (chalk), how much metal from 0 to 1. One line per material at most; a material without one is left to the project |
 | `Profile` | `Name:s R:s Y:s` | The outline of a turned shape (`lathe`), one point a line; lines with the same Name make one outline |
 | `Path` | `Name:s Point:sss` | The centre line of a `tube`, one point a line; lines with the same Name make one path |
@@ -594,7 +594,7 @@ The checker refuses a finish for a material that is not listed, two finishes for
 - Two see-through parts of one model that stand behind each other (a showcase with glass on every side) may be drawn in the
   wrong order from some sides. Known, not repaired.
 
-## Versions 1 to 4
+## Versions 1 to 5
 
 Version 2 added the `Step` column to `Param` (2026-12-28). A file that says version 1 has no such column and its sliders stop
 anywhere; it stays good and needs no change. A version 2 file without the column is refused, in
@@ -604,8 +604,10 @@ Version 3 added the `Size` column to `Material` (2026-12-29): the metres one rep
 wood grain may want 0.5, large paving 2. Versions 1 and 2 have no such column and mean 1. A version 3 file without the column,
 or with a size that is not more than 0, is refused in words that say so.
 
-**Write new files as version 4**: with the `Step` column in `Param`, the `Size` column in `Material` (1 when in doubt) and,
+**Write new files as version 4, or as version 5 when a material is wood** (a version 5 file is a version 4 file with the `Grain` column in `Material`). Version 4 means: with the `Step` column in `Param`, the `Size` column in `Material` (1 when in doubt) and,
 when there is a `Finish` record, its `Glow` and `Opacity` columns. The garden table under "An example" is an older, version 2 file; the garden bench after it is version 4.
+
+Version 5 added the `Grain` column to `Material` (2027-01-01): 1 for a material whose texture has a grain. Versions 1 to 4 have no such column and no material has a grain; the Arg `grain` works in every version. A version 5 file whose `Material` record has no `Grain` column is refused.
 
 Version 4 added the `Glow` and `Opacity` columns to `Finish`. Versions 1 to 3 have no such columns: nothing glows and everything is solid. A version 4 file whose Finish lacks the
 two columns, or has a number outside its range, is refused in words that say so. A file without a Finish record needs no
@@ -621,6 +623,28 @@ where they meet.
 - A round side (a `cyl`, a `lathe`, a `tube`) carries the texture round it: metres round the part and metres along it. Nothing is
   smeared, and there is one seam, where the turn begins and ends. The flat ends of a round part are textured as flat faces.
 - On a cone the texture follows the narrowing, so it leans a little towards the narrow end.
+
+### The grain of wood
+
+Stone looks the same whichever way it lies. Wood does not: its grain runs along a board, a spoke, a handle, a post. A material
+says that it has a grain with `Grain` 1 in the `Material` record (version 5):
+
+```
+[ Material : 2 ]
+{ Name:s   Path:s         Size:f  Grain:d }
+  "wood"   "Parts wood"   0.5     1
+  "stone"  "Parts cobble" 1       0
+```
+
+The texture of such a material must have its grain along its width, as pictures of wood usually do. On every part that wears
+the material the grain then runs along the part: along its longest side on a flat face, and along a round part that is longer
+than it is thick. A round part that is shorter than thick (a disc, a wheel's rim) keeps the grain round it.
+
+One part can say otherwise with the Arg `grain`: `"1"` along the part, `"2"` across it, `"0"` as the texture lies. The Arg
+also gives a grain to one part of a material that has none.
+
+What is long is judged from the part's box in the model, so a flat board that lies askew (a brace at 45 degrees) is not
+followed yet: its grain runs along the nearer of the model's directions. A round part is followed however it is turned.
 
 ## Changing a model by named edits
 

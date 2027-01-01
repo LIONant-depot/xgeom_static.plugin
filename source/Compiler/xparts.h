@@ -48,7 +48,7 @@ namespace xparts
 
     struct param    { std::string m_Name; float m_Value = 0, m_Min = 0, m_Max = 0; std::string m_Help; float m_Step = 0; };     // Step: 0 = any value, 1 = whole numbers from Min, 2 = every second one ...
     struct value    { std::string m_Name, m_Formula; };
-    struct material { std::string m_Name; std::string m_Path; float m_Size = 1; };     // m_Size: how many metres one repeat of its texture covers (version 3)
+    struct material { std::string m_Name; std::string m_Path; float m_Size = 1; std::int32_t m_Grain = 0; };     // m_Grain (version 5): 1 when its texture has a grain (wood): it then runs along each part     // m_Size: how many metres one repeat of its texture covers (version 3)
     // A parameter's value on its steps: Min, Min + Step, Min + 2 Step ... (any value when Step is 0)
     inline float Snap( const param& P, float v ) noexcept { return P.m_Step > 0 ? P.m_Min + std::round( ( v - P.m_Min ) / P.m_Step ) * P.m_Step : v; }
 
@@ -147,6 +147,7 @@ namespace xparts
         std::int32_t                m_iHinge     = -1;          // the hinge of model::m_Hinges it hangs on, or -1
         std::int32_t                m_Round      = 0;           // for collision: 0 its box, 1 a cylinder standing on its own Y, 2 a sphere, 3 a tube (a capsule a stretch)
         std::int32_t                m_Collide    = -1;          // the Arg collide: -1 not said, 0 never a collision shape, 1 always one
+        std::int32_t                m_Grain      = -1;          // the Arg grain: -1 not said (the material's Grain), 0 as the texture lies, 1 along the part, 2 across it
         float                       m_Volume     = 0;           // m3, of the shape it was made as
         std::vector<corner>         m_Corners;
         std::vector<std::array<std::int32_t, 3>> m_Triangles;
@@ -1437,9 +1438,9 @@ namespace xparts
             {
                 for( auto& [Name, Value] : Args )
                 {
-                    bool Found = Name == "if" || Name == "collide" || Name == "cuts";
+                    bool Found = Name == "if" || Name == "collide" || Name == "cuts" || Name == "grain";
                     for( auto p : Names ) Found = Found || Name == p;
-                    if( !Found ) { std::string L = "if, collide, cuts"; for( auto p : Names ) { L += ", "; L += p; } Bad( std::format( "{}: a {} has no Arg '{}' (it has: {})", Where, P.m_Shape, Name, L ) ); Ok = false; }
+                    if( !Found ) { std::string L = "if, collide, cuts, grain"; for( auto p : Names ) { L += ", "; L += p; } Bad( std::format( "{}: a {} has no Arg '{}' (it has: {})", Where, P.m_Shape, Name, L ) ); Ok = false; }
                 }
             };
             auto ArgNumber = [&]( const char* pName, float Default, float Lo, float Hi ) -> float
@@ -1638,6 +1639,7 @@ namespace xparts
             // For collision: what plain shape the part is nearest to, how much room it takes, and what the file says about it
             int Round = 0; float Volume = Size[0] * Size[1] * Size[2];
             const float Collide = ArgNumber( "collide", -1, 0, 1 );
+            const float Grain   = ArgNumber( "grain", -1, 0, 2 );
             if( Ok )
             {
                 const bool isRoundXZ = std::abs( Size[0] - Size[2] ) <= 0.02f * std::max( Size[0], Size[2] );
@@ -1712,7 +1714,7 @@ namespace xparts
                 const bool isTurned = C.m_Rot[0] != 0 || C.m_Rot[1] != 0 || C.m_Rot[2] != 0 || std::fmod( std::abs( C.m_TurnY + G.m_Turn + UseTurns ), 180.0f ) != 0 || ( pHinge && std::fmod( std::abs( pHinge->m_Angle ), 180.0f ) != 0 );
                 So.m_isPlainBox = P.m_Shape == "box" && !isTurned;
                 So.m_isBox      = P.m_Shape == "box";
-                So.m_Round = Round; So.m_Collide = int( Collide ); So.m_Volume = Volume;
+                So.m_Round = Round; So.m_Collide = int( Collide ); So.m_Grain = int( Grain ); So.m_Volume = Volume;
                 const int nFlips = int(C.m_Flip[0]) + int(C.m_Flip[1]) + int(C.m_Flip[2]);
 
                 // A point of the shape -> where it is in the model: turned, turned with its copy, put in place, mirrored
@@ -1965,7 +1967,7 @@ namespace xparts
                 || (Err = File.Field( "Triangles", S.m_Triangles ))
                 ;
             }); Err ) return "the Parts record: " + Text( Err );
-        if( S.m_Version < 1 || S.m_Version > 4 ) return std::format( "the Parts record: Version {} is not one this code reads (1 to 4)", S.m_Version );
+        if( S.m_Version < 1 || S.m_Version > 5 ) return std::format( "the Parts record: Version {} is not one this code reads (1 to 5)", S.m_Version );
 
         bool bNoSize = false;
         bool bNoStep = false;       // version 2 added the Step column to Param; a version 1 file has none and every value is allowed
@@ -1990,6 +1992,7 @@ namespace xparts
                 ;
             }); Err ) return "the Value record: " + Text( Err );
 
+        bool bNoGrain = false;
         if( auto Err = File.Record( "Material", [&]( std::size_t& C, xerr& ){ S.m_Materials.resize( C ); }, [&]( std::size_t I, xerr& Err )
             {
                    (Err = File.Field( "Name", S.m_Materials[I].m_Name ))
@@ -1997,7 +2000,11 @@ namespace xparts
                 ;
                 // Version 3 added Size: the metres one repeat of the material's texture covers. Before it, always one metre.
                 if( !Err && S.m_Version >= 3 ) { if( auto E = File.Field( "Size", S.m_Materials[I].m_Size ); E ) { E.clear(); bNoSize = true; } }
+                // Version 5 added Grain: 1 for a material whose texture has a grain (wood), 0 for one that has none (stone, metal)
+                if( !Err && !bNoSize && S.m_Version >= 5 ) { if( auto E = File.Field( "Grain", S.m_Materials[I].m_Grain ); E ) { E.clear(); bNoGrain = true; } }
             }); Err ) return "the Material record: " + Text( Err );
+        if( bNoGrain ) return "the Material record: a version 5 file has a Grain column (Grain:d, 1 for a material with a grain like wood, 0 for one without); this one has none";
+        for( auto& Ma : S.m_Materials ) if( Ma.m_Grain != 0 && Ma.m_Grain != 1 ) return std::format( "the Material record: '{}' has Grain {}; it is 1 (the texture has a grain, it runs along each part) or 0 (it has none)", Ma.m_Name, Ma.m_Grain );
         if( bNoSize ) return "the Material record: a version 3 file has a Size column (Size:f, the metres one repeat of the texture covers); this one has none";
         for( auto& Ma : S.m_Materials ) if( !( Ma.m_Size > 0 ) || !std::isfinite( Ma.m_Size ) ) return std::format( "the Material record: '{}' has Size {}; it is the metres one repeat of its texture covers, more than 0", Ma.m_Name, Ma.m_Size );
 
@@ -2469,10 +2476,36 @@ namespace xparts
             // triangles of two sides share becomes two vertices.
             // On a round side the texture goes round it instead (side 3): no smear and one seam, where the turn began.
             // All of it divided by the material's Size, the metres one repeat covers.
-            std::vector<std::array<std::int32_t, 4>> Made( So.m_Corners.size(), std::array<std::int32_t, 4>{ -1, -1, -1, -1 } );
-            auto Vertex = [&]( int iCorner, int Side, float PerMetre ) -> std::int32_t
+            std::vector<std::array<std::int32_t, 8>> Made( So.m_Corners.size(), std::array<std::int32_t, 8>{ -1, -1, -1, -1, -1, -1, -1, -1 } );      // by side, and by side with the texture turned
+            // THE GRAIN. A texture with a grain (wood) has it along its width. On a part it must run along the part: along a spoke,
+            // a handle, a post, not round or across it. So where the part's long direction is the texture's height, the two are
+            // exchanged. "Long" is the longest side of the solid's box in the model for a flat side; for a round side it is
+            // the length along it, when that is more than its thickness (a disc or a rim keeps the grain round it). Which way is
+            // asked by the material (Grain 1) or the part's Arg grain (0 as the texture lies, 1 along, 2 across).
+            std::array<bool, 4> Along = { false, false, false, false }, Across = { false, false, false, false };     // by side: the long direction is the texture's height / its width
+            if( !So.m_Corners.empty() )
             {
-                auto& Slot = Made[std::size_t( iCorner )][std::size_t( Side )];
+                vec3 Lo = So.m_Corners[0].m_Pos, Hi = Lo; float U0 = 0, U1 = 0, V0 = 0, V1 = 0; bool bAny = false;
+                for( auto& Co : So.m_Corners )
+                {
+                    for( int c = 0; c < 3; ++c ) { Lo[c] = std::min( Lo[c], Co.m_Pos[c] ); Hi[c] = std::max( Hi[c], Co.m_Pos[c] ); }
+                    if( !Co.m_isWrapped ) continue;
+                    if( !bAny ) { U0 = U1 = Co.m_U; V0 = V1 = Co.m_V; bAny = true; }
+                    U0 = std::min( U0, Co.m_U ); U1 = std::max( U1, Co.m_U ); V0 = std::min( V0, Co.m_V ); V1 = std::max( V1, Co.m_V );
+                }
+                const float E[3] = { Hi[0] - Lo[0], Hi[1] - Lo[1], Hi[2] - Lo[2] };
+                const int   L = ( E[0] >= E[1] && E[0] >= E[2] ) ? 0 : ( E[1] >= E[2] ? 1 : 2 );
+                // side 0 looks along X: width Z, height Y.  side 1 along Y: width X, height Z.  side 2 along Z: width X, height Y
+                Along[0] = L == 1; Across[0] = L == 2;
+                Along[1] = L == 2; Across[1] = L == 0;
+                Along[2] = L == 1; Across[2] = L == 0;
+                const bool Longer = ( V1 - V0 ) >= ( U1 - U0 ) / pi_v;       // (round it is pi times its thickness)
+                Along[3] = Longer; Across[3] = !Longer;
+            }
+            auto Vertex = [&]( int iCorner, int SideAndTurn, float PerMetre ) -> std::int32_t
+            {
+                const int Side = SideAndTurn & 3; const bool Turned = SideAndTurn >= 4;
+                auto& Slot = Made[std::size_t( iCorner )][std::size_t( SideAndTurn )];
                 if( Slot >= 0 ) return Slot;
                 const auto& Co = So.m_Corners[std::size_t( iCorner )];
                 geom::vertex Vx;
@@ -2482,6 +2515,7 @@ namespace xparts
                 Vx.m_BTN[0].m_Normal = xmath::fvec3( Co.m_Normal[0], Co.m_Normal[1], Co.m_Normal[2] );
                 Vx.m_nUVs            = 1;
                 Vx.m_UV[0]           = Side == 3 ? xmath::fvec2( Co.m_U, Co.m_V ) : Side == 1 ? xmath::fvec2( Co.m_Pos[0], Co.m_Pos[2] ) : Side == 0 ? xmath::fvec2( Co.m_Pos[2], Co.m_Pos[1] ) : xmath::fvec2( Co.m_Pos[0], Co.m_Pos[1] );
+                if( Turned ) Vx.m_UV[0] = xmath::fvec2( Vx.m_UV[0].m_Y, Vx.m_UV[0].m_X );
                 Vx.m_UV[0]           = xmath::fvec2( Vx.m_UV[0].m_X * PerMetre, Vx.m_UV[0].m_Y * PerMetre );
                 Slot = std::int32_t( G.m_Vertex.size() );
                 G.m_Vertex.push_back( Vx );
@@ -2501,7 +2535,9 @@ namespace xparts
                 const float ax = std::abs( N[0] ), ay = std::abs( N[1] ), az = std::abs( N[2] );
                 const bool  Round = So.m_Corners[T[0]].m_isWrapped && So.m_Corners[T[1]].m_isWrapped && So.m_Corners[T[2]].m_isWrapped;
                 const int   Side = Round ? 3 : ( ay >= ax && ay >= az ) ? 1 : ( ax >= az ? 0 : 2 );
-                for( int k = 0; k < 3; ++k ) F.m_iVertex[k] = Vertex( int( T[k] ), Side, PerMetre );
+                const int   Grain = So.m_Grain >= 0 ? So.m_Grain : S.m_Materials[std::size_t( iMaterial )].m_Grain;
+                const bool  Turned = Grain == 1 ? Along[std::size_t( Side )] : Grain == 2 ? Across[std::size_t( Side )] : false;
+                for( int k = 0; k < 3; ++k ) F.m_iVertex[k] = Vertex( int( T[k] ), Side + ( Turned ? 4 : 0 ), PerMetre );
                 F.m_Plane.m_Normal = xmath::fvec3( N[0], N[1], N[2] );
                 F.m_Plane.m_D      = -details::Dot( N, A );
                 G.m_Facet.push_back( F );
