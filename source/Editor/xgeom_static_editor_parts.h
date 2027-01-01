@@ -367,9 +367,25 @@ namespace xgeom_static_editor
                     float C[3] = {}; const bool bPlain = Plain(L.m_Color[0], C[0]) & Plain(L.m_Color[1], C[1]) & Plain(L.m_Color[2], C[2]);
                     if (bPlain)
                     {
-                        ImGui::SetNextItemWidth(Wide);
-                        if (ImGui::ColorEdit3("##colour", C, ImGuiColorEditFlags_Float))
-                            for (int i = 0; i < 3; ++i) if (LampNumber(std::clamp(C[i], 0.0f, 1.0f)) != L.m_Color[i]) Changed(L.m_Name, "Color", i, L.m_Color[i], std::clamp(C[i], 0.0f, 1.0f));
+                        // Three numbers and a swatch. The swatch opens the picker: ours, not the one ColorEdit3 brings, so that PartsLamps
+                        // can say where the picker is (a test's mouse, or an AI's, finds it) and the whole pick is one step of Undo.
+                        const float Sw = ImGui::GetFrameHeight();
+                        auto Took = [&] { for (int i = 0; i < 3; ++i) if (LampNumber(std::clamp(C[i], 0.0f, 1.0f)) != L.m_Color[i]) Changed(L.m_Name, "Color", i, L.m_Color[i], std::clamp(C[i], 0.0f, 1.0f)); };
+                        ImGui::SetNextItemWidth(std::max(30.0f, Wide - Sw - Gap));
+                        if (ImGui::ColorEdit3("##colour", C, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_NoSmallPreview | ImGuiColorEditFlags_NoPicker)) Took();
+                        const ImVec2 RowMin = ImGui::GetItemRectMin();
+                        ImGui::SameLine(0.0f, Gap);
+                        if (ImGui::ColorButton("##swatch", ImVec4(C[0], C[1], C[2], 1.0f), ImGuiColorEditFlags_NoTooltip, ImVec2(Sw, Sw))) ImGui::OpenPopup("##pick");
+                        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pick the lamp's colour");
+                        const ImVec2 RowMax = ImGui::GetItemRectMax();
+                        if (ImGui::BeginPopup("##pick"))
+                        {
+                            m_bLampPicker = true;       // the pick is written when the picker closes: one line of the file, one Undo
+                            if (ImGui::ColorPicker3("##p", C, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_NoSidePreview | ImGuiColorEditFlags_NoSmallPreview | ImGuiColorEditFlags_NoInputs)) Took();
+                            Seen(L.m_Name + " colour picker (the square, then the hue bar)");
+                            ImGui::EndPopup();
+                        }
+                        m_LampControls.push_back({ std::format("{} Color = {} {} {}", L.m_Name, L.m_Color[0], L.m_Color[1], L.m_Color[2]), { RowMin.x, RowMin.y, RowMax.x, RowMax.y } });
                     }
                     else
                     {
@@ -377,7 +393,7 @@ namespace xgeom_static_editor
                         ImGui::ColorButton("##colour", Col, ImGuiColorEditFlags_NoTooltip, ImVec2(Wide, ImGui::GetFrameHeight()));
                         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s  %s  %s\na formula of the file: it follows the sliders, and is changed in the text", L.m_Color[0].c_str(), L.m_Color[1].c_str(), L.m_Color[2].c_str());
                     }
-                    Seen(std::format("{} Color = {} {} {}{}", L.m_Name, L.m_Color[0], L.m_Color[1], L.m_Color[2], bPlain ? "" : " (a formula)"));
+                    if (!bPlain) Seen(std::format("{} Color = {} {} {} (a formula)", L.m_Name, L.m_Color[0], L.m_Color[1], L.m_Color[2]));
                 }
                 Label("strength"); Cell("##strength", "Intensity", 0, L.m_Intensity, pNow ? pNow->m_Intensity : 0.0f, 0.01f, 100.0f, 0.05f, Wide, "%.2f");
                 Label("reach");    Cell("##reach",    "Radius",    0, L.m_Radius,    pNow ? pNow->m_Radius    : 0.0f, 0.05f, 50.0f,  0.05f, Wide, "%.2f m");
@@ -416,7 +432,8 @@ namespace xgeom_static_editor
             ImGui::PopID();
 
             // Let go: every value that was moved becomes its line
-            if (!m_LampEdits.empty() && !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            const bool bPicking = m_bLampPicker; m_bLampPicker = false;
+            if (!m_LampEdits.empty() && !bPicking && !ImGui::IsAnyItemActive() && !ImGui::IsMouseDown(ImGuiMouseButton_Left))
             {
                 for (auto& [Key, Text] : m_LampEdits)
                 {
@@ -430,6 +447,7 @@ namespace xgeom_static_editor
         }
         struct lamp_control { std::string m_What; std::array<float, 4> m_Rect; };
         std::vector<lamp_control>          m_LampControls;  // the controls of the Lamps section as it was last drawn, for a test's mouse
+        bool m_bLampPicker = false;     // a lamp's colour picker is open this frame: its changes wait until it closes
         std::map<std::string, std::string> m_LampEdits;     // lamp|column|index -> the value a control was moved to and not yet let go
 
         void Evaluate(const xgeom_static::descriptor& Desc) noexcept

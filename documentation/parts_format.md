@@ -377,7 +377,9 @@ A lamp can be set without writing the record by hand.
 In the editor, the model's Description panel has a **Lamps** section under the sliders. Each lamp shows its colour, strength,
 reach and place. A value the file has as a plain number is a control: drag it, the lamp in the picture follows, and when it is
 let go the file has the new value (one step of undo). A value the file has as a formula is grey and shows what it comes to;
-it follows the sliders and is changed in the text. **Add a lamp** puts a warm white lamp just above the model, or above the
+it follows the sliders and is changed in the text. The square beside the colour's three numbers opens a picker: choose in
+its square and on its hue bar, the picture follows, and when the picker closes the file has the colour (one line, one step
+of undo). `PartsLamps` says where each control is on the screen, the open picker too. **Add a lamp** puts a warm white lamp just above the model, or above the
 part that is picked in the picture and sitting on it; the **x** beside a lamp takes it away.
 
 By command, the same edits are `PartsEdit` lines (see "Changing a model by named edits"):
