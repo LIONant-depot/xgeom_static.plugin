@@ -369,6 +369,28 @@ What a lamp is and is not:
   (see "Making a model by command"); there the lamp's place grows and shrinks with the entity's scale, its radius does not.
 - Lamps of a file used as a part of another file are not carried over yet.
 
+A lamp can be set without writing the record by hand.
+
+In the editor, the model's Description panel has a **Lamps** section under the sliders. Each lamp shows its colour, strength,
+reach and place. A value the file has as a plain number is a control: drag it, the lamp in the picture follows, and when it is
+let go the file has the new value (one step of undo). A value the file has as a formula is grey and shows what it comes to;
+it follows the sliders and is changed in the text. **Add a lamp** puts a warm white lamp just above the model, or above the
+part that is picked in the picture and sitting on it; the **x** beside a lamp takes it away.
+
+By command, the same edits are `PartsEdit` lines (see "Changing a model by named edits"):
+
+```
+stool\PartsEdit -Do light -Name lamp -On glass -At "0 gy+0.5 0"
+stool\PartsEdit -Do set -Record Light -Row lamp -Column Radius -Text 7
+stool\PartsEdit -Do set -Record Light -Row lamp -Column Color -Index 1 -Text 0.6
+stool\PartsEdit -Do delete -Kind light -Name lamp
+```
+
+`-On` and `-At` can be left out (no part, and 1 m above the floor's middle). A value of `-At` is written without spaces.
+A new lamp is warm white (`1 0.85 0.6`), strength 4, reach 5 m. `PartsDescribe` ends with one line for each lamp: where it
+is and how it shines as the sliders stand. Renaming a part or a slider reaches the lamps that name it. A part with a lamp
+on it is not deleted: take the lamp away first, or set its `On` to another part.
+
 ## Collision: what a player bumps into
 
 Nobody writes collision. It is worked out from the parts: a few boxes, cylinders and spheres that cover the model, fewer for a

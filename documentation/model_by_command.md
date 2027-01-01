@@ -189,7 +189,9 @@ Say where the pictures come from and under which licence, in a note beside them:
 
 ### A model that shines: its lamps in a level
 
-A parts file can name lamps (its `Light` record, see the format page). The model's own view and `Picture` show them. In a
+A parts file can name lamps (its `Light` record, see the format page). The model's own view and `Picture` show them.
+`stool\PartsEdit -Do light -Name lamp` adds one, `-Do set -Record Light ...` changes it, `-Do delete -Kind light -Name lamp`
+takes it away, and `PartsDescribe` says where each lamp is and how it shines. In a
 level, the entity that wears the model gets them by one command of the level:
 
 ```
