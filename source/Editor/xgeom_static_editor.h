@@ -395,6 +395,7 @@ namespace xgeom_static_editor
         parts_pick_cmd  m_PickPart{ m_Undo, [this](float U, float V) { return PickPartAt(U, V); } };
         // The file's materials whose Path names no material of the project, as warning lines (empty when there is none). The
         // checker does not know the project, so only the editor can say this; the model still compiles, with the plain colour.
+        double m_ProjectWarningsAt = -10;
         std::string MaterialsTheProjectLacks() noexcept
         {
             std::set<std::string> Have;
@@ -864,6 +865,13 @@ namespace xgeom_static_editor
             auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
             if (!parts_panel::IsParts(Desc.m_ImportAsset)) return;
             m_Parts.Sync(PartsFilePath(Desc));
+            // the project's materials are asked about once a second, not every frame: the answer changes when somebody makes or renames one
+            if (const double Now = ImGui::GetTime(); Now - m_ProjectWarningsAt > 1.0)
+            {
+                m_ProjectWarningsAt = Now; m_Parts.m_ProjectWarnings.clear();
+                const std::string All = MaterialsTheProjectLacks();
+                for (std::size_t a = 0; a < All.size();) { a += 1; auto b = All.find('\n', a); if (b == std::string::npos) b = All.size(); m_Parts.m_ProjectWarnings.push_back(All.substr(a, b - a)); a = b; }
+            }
             const auto Change = m_Parts.Draw(Desc, [this] { return m_Document.Snapshot(); });
             m_Parts.DrawMaterialNotes();
             if (Change != parts_panel::change::none) AfterPartsChange(Change);

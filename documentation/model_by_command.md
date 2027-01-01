@@ -99,7 +99,8 @@ xeditorcli stool\PartsMistakes
 ```
 
 `PartsDescribe` lists every part as the model stands now. `PartsMistakes` says `good`, or what the checks refuse. It also
-warns about a material whose Path names no material of the project (the model is still made, in the plain colour).
+warns about a material whose Path names no material of the project (the model is still made, in the plain colour); the
+panel shows the same line in amber.
 `PartsSliders` lists every slider: where it stands, what the file says, its range and what it is for.
 
 As a picture:
@@ -255,7 +256,7 @@ that they differ, and `-Replace 1` takes the file's. A person sees the same in t
 Three ways, each one step of the editor's Undo. Each answers with a receipt:
 
 ```
-stool\SetPartsParameter -Name height -Value 2.4     ok: height = 2.4, at 0.6 (was 2.2; 1.5 to 3)
+stool\SetPartsParameter -Name height -Value 2.4     ok: height = 2.4, at 0.6 (was 2.2; 1.5 to 3); edit 1
 stool\SetPartsParameter -Name height -At 0.5        ok: height = 2.25, at 0.5 (was 2.4; 1.5 to 3)
 stool\SetPartsParameter -Name height -Value 3       at_limit: height = 3, at 1 (was 2.25; the top of 1.5 to 3)
 stool\SetPartsParameter -Name height -Value 9       rejected: nothing was changed. 9 is outside the range of 'height', 1.5 to 3; it stays at 3
@@ -294,7 +295,9 @@ xeditorcli stool\Save
 ```
 
 `Undo` takes back the last step, whoever made it: you, or the person with the mouse, and names it:
-`Undo: done, took back: SetPartsParameter -Name height -Value 2.4`, or `Undo: nothing to take back`. `Redo` answers the
+`Undo: done, took back edit 1: SetPartsParameter -Name height -Value 2.4`, or `Undo: nothing to take back`. A done
+edit's receipt ends with its number (`; edit 1`); `Undo -Edit 1` takes back exactly that edit, and refuses when another
+edit came after it (yours or the person's), saying which. `Redo` answers the
 same way. After an undone `PartsText` the old text is back in the file. `Save` keeps the model as it is, also one the
 checks refuse, and then says so: `Save: saved. The model is NOT good as it stands: ...`. `Save` writes the model and its settings to the project; a new model is on disk after its first `Save`. The global
 `Unsaved` may still name the `Resource database`: that is the project's list of assets, which the person's own Save All
