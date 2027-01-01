@@ -151,9 +151,10 @@ xeditorcli MaterialStatus -Name "Parts oak"
 `MakeMaterial` answers at once and works on while the editor runs; `MaterialStatus` answers `working` with the step it is
 at, then `done` with the material's id, or `failed` with the step and what the editor answered. Only `-Color` is needed:
 without `-Normal` the surface is flat, without `-ORME` the material keeps its own roughness. `-ORME` is one picture with
-occlusion, roughness, metal and emissive in its red, green, blue and alpha. The pictures must lie in the project's folder;
+occlusion, roughness and metal in its red, green and blue. The pictures must lie in the project's folder;
 one outside it is refused, so copy it in first. A name the project already has is refused. `-Source` and `-Licence` write
-where the pictures come from into the project's `MATERIALS.md`. It is not one step of Undo: to take a material away again,
+where the pictures come from into the project's `MATERIALS.md`. If a step fails (a picture that does not read, say), `MaterialStatus` names the step, gives the editor's
+answer and lists what was left in the project; those editors stay open so that it can be corrected. It is not one step of Undo: to take a material away again,
 delete it and its textures ("Parts oak colour", "... normal", "... ORME") in the Asset Browser.
 
 The long way does the same by hand, and is how to change one of them afterwards:
