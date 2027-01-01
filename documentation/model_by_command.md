@@ -136,7 +136,13 @@ xeditorcli stool\PartsMaterials
 ```
 
 lists the file's materials and what each wears now, and then every material of the project that a `Path` can name. Take a
-name from that list as it is written. A name the project has twice cannot be named. When the list is empty, the project has
+name from that list as it is written, and put it on a material of the file:
+
+```
+xeditorcli stool\PartsEdit -Do set -Record Material -Row wood -Column Path -Text "Parts wood"
+```
+
+A name the project has not is not refused: the plain colour stays, and `PartsMaterials` says so on that material's line. A name the project has twice cannot be named. When the list is empty, the project has
 no material of its own yet and plain colours are all there is: make one (the next section), or say so to the person, who can make one in the editor.
 
 ### A material of your own, from three pictures
@@ -224,7 +230,11 @@ that they differ, and `-Replace 1` takes the file's. A person sees the same in t
 
 ## 5. Change it
 
-Three ways, each one step of the editor's Undo:
+Three ways, each one step of the editor's Undo. An edit that was done answers nothing; one that was not answers
+`nothing was changed` and why. A slider takes only a name the file has and a value inside its range (`PartsSliders` lists
+both): `SetPartsParameter -Name height -Value 9` answers `nothing was changed. 9 is outside the range of 'height', 1.5 to 3;
+it stays at 2.2`. `PartsEdit` does not judge the model: after one, `PartsEditInfo` says which lines changed and what the
+checker says about the file now, and `PartsMistakes` what the checks say about the model with its sliders.
 
 | To | Do |
 |---|---|
