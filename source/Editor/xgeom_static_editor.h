@@ -507,6 +507,34 @@ namespace xgeom_static_editor
                 }
                 return Out;
             };
+            // What a material is made of, so that it can be chosen without trying it blind: the picture files its textures read, by
+            // their names (wood_base_01, Brick_Large_03). A name says more than an id; the colour itself is seen only in a Picture.
+            std::map<std::string, std::string> Pictures;
+            auto PicturesOf = [&](const std::wstring& Descriptors, std::uint64_t Instance) -> std::string
+            {
+                std::ifstream In(std::filesystem::path(std::format(L"{}\\MaterialInstance\\{}.desc\\Descriptor.txt", Descriptors, Folder(Instance))));
+                std::string Line, Out; std::set<std::string> Seen;
+                while (std::getline(In, Line))
+                {
+                    if (Line.find("/Texture\"") == std::string::npos) continue;
+                    const auto H = Line.find('#');
+                    std::uint64_t G = 0;
+                    if (H == std::string::npos || std::from_chars(Line.data() + H + 1, Line.data() + Line.size(), G, 16).ec != std::errc() || G == 0) continue;
+                    std::ifstream Tex(std::filesystem::path(std::format(L"{}\\Texture\\{}.desc\\Descriptor.txt", Descriptors, Folder(G))));
+                    for (std::string I; std::getline(Tex, I);)
+                    {
+                        if (I.find("ilename\"") == std::string::npos && I.find("ileName\"") == std::string::npos) continue;
+                        const auto E = I.rfind('"'); const auto B = E == std::string::npos || E == 0 ? std::string::npos : I.rfind('"', E - 1);
+                        if (B == std::string::npos || E <= B + 1) continue;
+                        std::string File = I.substr(B + 1, E - B - 1);
+                        if (const auto S = File.find_last_of("\\/"); S != std::string::npos) File = File.substr(S + 1);
+                        if (const auto D = File.rfind('.'); D != std::string::npos) File = File.substr(0, D);
+                        if (File.empty() || !Seen.insert(File).second || Seen.size() > 4) continue;
+                        Out += (Out.empty() ? "" : ", ") + File;
+                    }
+                }
+                return Out;
+            };
             for (auto& L : xresource_editor::g_LibMgr.m_mLibraryDB)
             {
                 L.second->m_InfoByTypeDataBase.FindAsReadOnly(xrsc::material_instance_type_guid_v, [&](const std::unique_ptr<xresource_editor::library_db::info_db>& InfoDB)
@@ -517,6 +545,7 @@ namespace xgeom_static_editor
                         if (Info.m_Name.empty() || xresource_editor::library_db::IsVirtual(I.second)) continue;
                         if (!Info.m_RscLinks.empty() && Info.m_RscLinks[0] == xresource_editor::folder::trash_guid_v) continue;
                         ++Names[Info.m_Name];
+                        if (std::string Pics = PicturesOf(L.second->m_Library.m_UserDescriptorPath, I.first.m_Value); !Pics.empty()) Pictures[Info.m_Name] = std::move(Pics);
                         if (std::string Why = LacksOf(L.second->m_Library.m_UserDescriptorPath, L.second->m_Library.m_ResourcePath, I.first.m_Value); !Why.empty()) Lacks[Info.m_Name] = std::move(Why);
                     }
                 });
@@ -548,7 +577,7 @@ namespace xgeom_static_editor
             }
             Out += std::format("The project's materials a file can name in Path ({}):\n", Names.size());
             if (Names.empty()) Out += "  none: the project has no material instance of its own, so a parts file can only give plain colours (Finish)\n";
-            for (auto& [Name, n] : Names) if (n == 1 && Lacks.count(Name)) Out += std::format("  {}   (not usable yet: its texture {} was never compiled, it would be drawn with a grey grid)\n", Name, Lacks[Name]); else Out += n == 1 ? std::format("  {}\n", Name) : std::format("  {}   (there {} times: a name that is there more than once cannot be named)\n", Name, n);
+            for (auto& [Name, n] : Names) if (n == 1 && Lacks.count(Name)) Out += std::format("  {}   (not usable yet: its texture {} was never compiled, it would be drawn with a grey grid)\n", Name, Lacks[Name]); else Out += n == 1 ? (Pictures.count(Name) ? std::format("  {}   (pictures: {})\n", Name, Pictures[Name]) : std::format("  {}   (no picture: a colour or numbers only)\n", Name)) : std::format("  {}   (there {} times: a name that is there more than once cannot be named)\n", Name, n);
             return Out;
         } };
         // Picture: the compiled model alone, drawn into a picture of its own: the size and the direction asked for, no panel, no camera

@@ -139,7 +139,9 @@ The `Finish` colour of such a material is not used: a project material cannot be
 xeditorcli stool\PartsMaterials
 ```
 
-lists the file's materials and what each wears now, and then every material of the project that a `Path` can name. Take a
+lists the file's materials and what each wears now, and then every material of the project that a `Path` can name. Beside
+each project material stand the picture files it is made of (`Parts wood   (pictures: wood_base_01_diff, wood_polished_01_spec)`),
+which is how to choose one without trying it blind; what it really looks like on the model, `Picture` shows. Take a
 name from that list as it is written, and put it on a material of the file:
 
 ```
