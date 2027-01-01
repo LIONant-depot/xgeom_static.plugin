@@ -326,10 +326,22 @@ namespace xgeom_static_editor
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextUnformatted(L.m_Name.c_str());
                 if (!L.m_On.empty() && L.m_On != "-") { ImGui::SameLine(); ImGui::TextDisabled("on %s", L.m_On.c_str()); }
-                ImGui::SameLine(Full - ImGui::GetFrameHeight());
-                if (ImGui::Button("x", ImVec2(ImGui::GetFrameHeight(), 0))) Run.push_back(std::format("PartsEdit -Do delete -Kind light -Name {}", L.m_Name));
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Take this lamp away");
-                Seen(L.m_Name + " away");
+                // A lamp that came with a used file is that file's: shown here, changed there
+                const bool bUsed = L.m_iUse >= 0;
+                if (bUsed)
+                {
+                    const std::string File = static_cast<std::size_t>(L.m_iUse) < m_Source.m_Used.size() ? m_Source.m_Used[static_cast<std::size_t>(L.m_iUse)].m_File : std::string("a used file");
+                    ImGui::SameLine(); ImGui::TextDisabled("(from %s: change it in that file)", File.c_str());
+                    Seen(L.m_Name + " from " + File);
+                }
+                else
+                {
+                    ImGui::SameLine(Full - ImGui::GetFrameHeight());
+                    if (ImGui::Button("x", ImVec2(ImGui::GetFrameHeight(), 0))) Run.push_back(std::format("PartsEdit -Do delete -Kind light -Name {}", L.m_Name));
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Take this lamp away");
+                    Seen(L.m_Name + " away");
+                }
+                ImGui::BeginDisabled(bUsed);
 
                 // One value: a control when the file has a plain number, else what the formula comes to
                 auto Cell = [&](const char* pId, const char* pColumn, int Index, std::string& Text, float Shown, float Min, float Max, float Speed, float Width, const char* pForm)
@@ -377,6 +389,7 @@ namespace xgeom_static_editor
                     ImGui::PopID();
                     if (i < 2) ImGui::SameLine(0.0f, Gap);
                 }
+                ImGui::EndDisabled();
                 ImGui::PopID();
             }
 

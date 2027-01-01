@@ -367,7 +367,10 @@ What a lamp is and is not:
   without), and it adds nothing to the light that bounces between walls.
 - The model's own view and `Picture` show the lamps. In a level the model's entity gets them by `LightsFromParts`
   (see "Making a model by command"); there the lamp's place grows and shrinks with the entity's scale, its radius does not.
-- Lamps of a file used as a part of another file are not carried over yet.
+- A file used as a part of another file (shape `use`) brings its lamps: each stands where its own file puts it, placed and
+  turned with the use, and is named like that file's parts (`a/flame` for the lamp `flame` of the use `a`). A use that its
+  Arg `if` takes away takes its lamps with it. They count towards the 8. Such a lamp is changed in its own file; the panel
+  of the using model shows it in grey.
 
 A lamp can be set without writing the record by hand.
 

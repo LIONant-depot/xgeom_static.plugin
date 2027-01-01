@@ -70,7 +70,8 @@ namespace xparts
     struct hinge  { std::string m_Name, m_Parts; text3 m_At; std::string m_Axis, m_Angle, m_Min, m_Max; };
     // A light the model carries (a lantern's flame): where it is, on which part it sits (it turns with that part's hinge: light_at::m_At is where it stands then), and how
     // it shines. The mesh holds no light: whoever places the model in a level makes the lamps from this list.
-    struct light  { std::string m_Name, m_On; text3 m_At; text3 m_Color = { "1", "1", "1" }; std::string m_Intensity = "4", m_Radius = "5"; };
+    struct light  { std::string m_Name, m_On; text3 m_At; text3 m_Color = { "1", "1", "1" }; std::string m_Intensity = "4", m_Radius = "5";
+                    int m_iUse = -1; std::string m_If; };      // set by ExpandUses for a lamp out of a used file: source::m_Used[m_iUse], and the use's own Arg if
     // A part of shape "use" after ExpandUses: which file, where its floor's middle goes and how far it is turned round Y.
     // m_iOuter: the use this one sits inside (a used file that uses a file), -1 for one written in the file itself
     struct used   { std::string m_Part, m_File; int m_iOuter = -1; text3 m_Pos; std::string m_Turn; };
@@ -1193,6 +1194,16 @@ namespace xparts
             if( !If.empty() ) for( auto& Cp : C.m_Parts ) if( !HasIf.count( PreP + Cp.m_Name ) ) Args.push_back( { PreP + Cp.m_Name, "if", If } );
             for( auto R : C.m_Repeats ) { R.m_Part = PreP + R.m_Part; R.m_Count = Re( R.m_Count ); R.m_Step = Re3( R.m_Step ); R.m_Turn = Re( R.m_Turn ); S.m_Repeats.push_back( std::move( R ) ); }
             for( auto G : C.m_Groups )  { G.m_Name = PreP + G.m_Name; G.m_Parts = PreWords( G.m_Parts ); G.m_Pos = Re3( G.m_Pos ); G.m_Count = Re( G.m_Count ); G.m_Step = Re3( G.m_Step ); G.m_Turn = Re( G.m_Turn ); S.m_Groups.push_back( std::move( G ) ); }
+            // Its lamps come with it: named like its parts, placed and turned with the use (Evaluate), and gone when the use's if is 0
+            for( auto L : C.m_Lights )
+            {
+                L.m_Name = PreP + L.m_Name; if( !L.m_On.empty() && L.m_On != "-" ) L.m_On = PreP + L.m_On;
+                L.m_At = Re3( L.m_At ); L.m_Color = Re3( L.m_Color ); L.m_Intensity = Re( L.m_Intensity ); L.m_Radius = Re( L.m_Radius );
+                if( !L.m_If.empty() ) L.m_If = Re( L.m_If );
+                if( !If.empty() ) L.m_If = L.m_If.empty() ? If : "(" + If + ")*(" + L.m_If + ")";
+                L.m_iUse = L.m_iUse < 0 ? iUse : L.m_iUse + iUse + 1;
+                S.m_Lights.push_back( std::move( L ) );
+            }
             S.m_Files.push_back( File );
             for( auto& F : C.m_Files ) S.m_Files.push_back( F );
             S.m_Version = std::max( S.m_Version, C.m_Version );
@@ -1373,10 +1384,13 @@ namespace xparts
         // The lights the model carries: checked here, used by whoever places the model (the mesh itself holds none)
         {
             std::set<std::string> Seen;
-            if( S.m_Lights.size() > 8 ) Bad( std::format( "the model has {} lights; a model carries 8 at most (each one costs in every level it is placed in)", S.m_Lights.size() ) );
+            std::size_t nLit = 0;
             for( auto& L : S.m_Lights )
             {
                 const std::string Where = std::format( "light '{}'", L.m_Name );
+                // a lamp out of a used file that is switched off there (the use's Arg if is 0) is not in the model
+                if( !L.m_If.empty() ) { float On = 1; if( !Number( L.m_If, On, Where + ", the if of the file it comes with" ) ) continue; if( On == 0 ) continue; }
+                if( ++nLit == 9 ) Bad( "the model has more than 8 lights; a model carries 8 at most (each one costs in every level it is placed in). Lamps of the files it uses count too" );
                 if( L.m_Name.empty() || !Seen.insert( L.m_Name ).second ) { Bad( std::format( "{}: a light needs a name of its own", Where ) ); continue; }
                 light_at A; A.m_Name = L.m_Name; A.m_On = L.m_On;
                 const bool Good = Three( L.m_At, A.m_At, Where + ", At" ) & Three( L.m_Color, A.m_Color, Where + ", Color" ) & Number( L.m_Intensity, A.m_Intensity, Where + ", Intensity" ) & Number( L.m_Radius, A.m_Radius, Where + ", Radius" );
@@ -1392,6 +1406,9 @@ namespace xparts
                         A.m_At = { H.m_At[0] + R[0], H.m_At[1] + R[1], H.m_At[2] + R[2] };
                     }
                 }
+                // out of a used file: turned and placed with that file, from the innermost use outwards (as its parts are)
+                for( int u = L.m_iUse; u >= 0 && u < int( S.m_Used.size() ); u = S.m_Used[std::size_t( u )].m_iOuter )
+                    A.m_At = details::Add( details::Turn( A.m_At, { 0, UseTurn[std::size_t( u )], 0 } ), UsePos[std::size_t( u )] );
                 bool Ok = true;
                 for( int c = 0; c < 3; ++c ) if( A.m_Color[c] < 0 || A.m_Color[c] > 1 ) Ok = false;
                 if( !Ok ) { Bad( std::format( "{}: Color is {} {} {}; each of red, green, blue is 0 to 1 (a flame: 1 0.75 0.4)", Where, A.m_Color[0], A.m_Color[1], A.m_Color[2] ) ); continue; }
