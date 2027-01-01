@@ -163,16 +163,30 @@ namespace xgeom_static_editor
         xeditor::descriptor_document&   m_Doc;
         std::function<std::string(const std::string&, const float*, std::string&)> m_Check;      // refusal, or empty and the receipt
         parts_param_cmd(xundo::system& System, xeditor::descriptor_document& Doc) noexcept : command_base(System, "SetPartsParameter", nullptr), m_Doc(Doc) { RegisterArguments(); }
-        const char* getCommandHelp() const noexcept override { return "Sets a parameter of the model's parts file (undoable). Usage: SetPartsParameter -Name text -Value number, or -Value file for the file's own value"; }
+        const char* getCommandHelp() const noexcept override { return "Sets a slider (an input) of the model's parts file (undoable). -Value is the real value, as the slider and the file show it; -At says the same by its place in the slider's range, 0 the smallest and 1 the largest. Usage: SetPartsParameter -Name text -Value number | -At 0..1 | -Value file (the file's own value)"; }
         void RegisterArguments() noexcept override
         {
             m_hName  = m_Parser.addOption("Name",  "The parameter's name in the parts file", true, 1);
-            m_hValue = m_Parser.addOption("Value", "A number, or file",                      true, 1);
+            m_hValue = m_Parser.addOption("Value", "The real value (a number), or file",     false, 1);
+            m_hAt    = m_Parser.addOption("At",    "The place in the slider's range, 0 to 1", false, 1);
         }
         std::string Redo() noexcept override
         {
-            std::string Name, Value;
-            if (!xeditor::cmd_util::GetArg(m_Parser, m_hName, Name) || !xeditor::cmd_util::GetArg(m_Parser, m_hValue, Value) || Name.empty()) return "SetPartsParameter: bad arguments";
+            std::string Name, Value, At;
+            const bool bValue = xeditor::cmd_util::GetArg(m_Parser, m_hValue, Value), bAt = xeditor::cmd_util::GetArg(m_Parser, m_hAt, At);
+            if (!xeditor::cmd_util::GetArg(m_Parser, m_hName, Name) || Name.empty()) return "rejected: nothing was changed. SetPartsParameter needs -Name";
+            if (bValue == bAt) return "rejected: nothing was changed. Give one of -Value (the real value, or file) and -At (the place in the range, 0 to 1)";
+            if (bAt)
+            {
+                // the place becomes the real value here, so that everything after it (the check, the receipt, Undo) knows one number only
+                float A = 0;
+                if (auto [p, Ec] = std::from_chars(At.data(), At.data() + At.size(), A); Ec != std::errc{} || p != At.data() + At.size()) return std::format("rejected: nothing was changed. -At '{}' is not a number", At);
+                if (A < 0 || A > 1) return std::format("rejected: nothing was changed. -At is the place in the slider's range, 0 (the smallest) to 1 (the largest); {:g} is outside", A);
+                float V = 0;
+                if (!m_FromPlace) return "rejected: nothing was changed. This editor cannot turn a place into a value";
+                if (auto Why = m_FromPlace(Name, A, V); !Why.empty()) return Why;
+                Value = std::format("{}", V);
+            }
             if (!m_Doc.m_pDescriptor) return "SetPartsParameter: nothing loaded";
             auto& List = static_cast<xgeom_static::descriptor&>(*m_Doc.m_pDescriptor).m_PartsParams;
             auto  It   = std::find_if(List.begin(), List.end(), [&](auto& E) { return E.m_Name == Name; });
@@ -191,7 +205,8 @@ namespace xgeom_static_editor
         }
         void BackupCurrenState(xundo::undo_file& File) noexcept override { xeditor::WriteString(File, m_Doc.Snapshot()); }
         void Undo(xundo::undo_file& File) noexcept override               { m_Doc.Restore(xeditor::ReadString(File)); }
-        xcmdline::parser::handle m_hName, m_hValue;
+        std::function<std::string(const std::string&, float, float&)> m_FromPlace;      // a slider's place (0 to 1) as its real value, on its steps
+        xcmdline::parser::handle m_hName, m_hValue, m_hAt;
     };
 
     // PickPart: what a click on the picture of a model made from a parts file does, typed. -U and -V say where, as parts of the
@@ -330,6 +345,17 @@ namespace xgeom_static_editor
         // A parts file's parameters as sliders, above the descriptor. Moving one shows the new model at once (the parts library works it
         // out, drawn flat over the preview); letting go makes the edit one undo step and starts the compile that replaces the picture.
         parts_panel     m_Parts;
+        // Save keeps a model the checks refuse, and says so: "saved" alone read as "all is well"
+        bool m_bSaveNote = (m_Save.m_Note = [this]() -> std::string
+        {
+            if (!m_Document.m_pDescriptor) return {};
+            auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
+            if (!parts_panel::IsParts(Desc.m_ImportAsset)) return {};
+            m_Parts.Sync(std::format(L"{}/{}", xresource_editor::g_LibMgr.m_ProjectPath, Desc.m_ImportAsset));
+            const std::string Said = m_Parts.Mistakes(Desc);
+            if (Said.starts_with("good")) return {};
+            return "The model is NOT good as it stands: " + Said.substr(0, Said.find('\n')) + " (PartsMistakes says all of it)";
+        }, true);
         parts_param_cmd m_SetPartsParam{ m_Undo, m_Document };
         bool m_bSetPartsParamChecked = (m_SetPartsParam.m_Check = [this](const std::string& Name, const float* pValue, std::string& Receipt) -> std::string
         {
@@ -347,21 +373,54 @@ namespace xgeom_static_editor
                 // the receipt, in the words every editor's edits use: ok, or at_limit when it now stands at an end of its range
                 const float Was = parts_panel::ValueOf(Desc, P), Now = pValue ? *pValue : P.m_Value;
                 const bool  bTop = Now >= P.m_Max, bBottom = Now <= P.m_Min;
-                Receipt = std::format("{}: {} = {:g}{} (was {:g}; {}{:g} to {:g})", bTop || bBottom ? "at_limit" : "ok", Name, Now, pValue ? "" : ", the file's value", Was
+                Receipt = std::format("{}: {} = {:g}{}{} (was {:g}; {}{:g} to {:g})", bTop || bBottom ? "at_limit" : "ok", Name, Now, parts_panel::PlaceText(P, Now), pValue ? "" : ", the file's value", Was
                     , bTop ? "the top of " : bBottom ? "the bottom of " : "", P.m_Min, P.m_Max);
                 return {};
             }
             return std::format("rejected: nothing was changed. The file has no slider '{}'. Its sliders: {} (PartsSliders says their ranges)", Name, Names.empty() ? "none" : Names);
+        }, m_SetPartsParam.m_FromPlace = [this](const std::string& Name, float At, float& Out) -> std::string
+        {
+            auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
+            if (!parts_panel::IsParts(Desc.m_ImportAsset)) return "rejected: nothing was changed. This model is not made from a parts file (PartsText gives it one)";
+            m_Parts.Sync(PartsFilePath(Desc));
+            for (auto& P : m_Parts.m_Source.m_Params) if (P.m_Name == Name)
+            {
+                if (!(P.m_Max > P.m_Min)) return std::format("rejected: nothing was changed. The slider '{}' has no range, so it has no places; give -Value", Name);
+                Out = std::clamp(xparts::Snap(P, P.m_Min + At * (P.m_Max - P.m_Min)), P.m_Min, P.m_Max);
+                return {};
+            }
+            Out = 0; return {};     // a name the file has not: the check after this says so, with the names
         }, true);
         ImVec2          m_PartsPicture = {};        // the size of the preview's picture when it was last drawn, for PickPart
         parts_pick_cmd  m_PickPart{ m_Undo, [this](float U, float V) { return PickPartAt(U, V); } };
+        // The file's materials whose Path names no material of the project, as warning lines (empty when there is none). The
+        // checker does not know the project, so only the editor can say this; the model still compiles, with the plain colour.
+        std::string MaterialsTheProjectLacks() noexcept
+        {
+            std::set<std::string> Have;
+            for (auto& L : xresource_editor::g_LibMgr.m_mLibraryDB)
+                L.second->m_InfoByTypeDataBase.FindAsReadOnly(xrsc::material_instance_type_guid_v, [&](const std::unique_ptr<xresource_editor::library_db::info_db>& InfoDB)
+                {
+                    for (auto& I : InfoDB->m_InfoDataBase)
+                    {
+                        const auto& Info = I.second.m_Info;
+                        if (Info.m_Name.empty() || xresource_editor::library_db::IsVirtual(I.second)) continue;
+                        if (!Info.m_RscLinks.empty() && Info.m_RscLinks[0] == xresource_editor::folder::trash_guid_v) continue;
+                        Have.insert(Info.m_Name);
+                    }
+                });
+            std::string Out;
+            for (auto& M : m_Parts.m_Source.m_Materials) if (!M.m_Path.empty() && !Have.count(M.m_Path))
+                Out += std::format("\nwarning: material '{}' names \"{}\", which is no material of the project: its plain colour is used (PartsMaterials lists the names a Path can take)", M.m_Name, M.m_Path);
+            return Out;
+        }
         xeditor::lambda_query_cmd m_PartsMistakes{ m_Undo, "PartsMistakes", "What the checks say about the model of a parts file as the sliders stand, and the parts drawn in red. Usage: PartsMistakes", [this]() -> std::string
         {
             if (!m_Document.m_pDescriptor) return "PartsMistakes: nothing loaded";
             auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
             if (!parts_panel::IsParts(Desc.m_ImportAsset)) return "PartsMistakes: this model is not made from a parts file";
             m_Parts.Sync(std::format(L"{}/{}", xresource_editor::g_LibMgr.m_ProjectPath, Desc.m_ImportAsset));     // asked before the panel was ever drawn: read the file here (it is read once)
-            return m_Parts.Mistakes(Desc);
+            return m_Parts.Mistakes(Desc) + MaterialsTheProjectLacks();
         } };
         xeditor::lambda_query_cmd m_PartsHandles{ m_Undo, "PartsHandles", "The handles of the picked part as the picture last drew them: for each size whether it can be dragged, where its dot is (0 to 1 across and down the picture) and what it says. Usage: PartsHandles", [this]() -> std::string
         {
@@ -394,7 +453,7 @@ namespace xgeom_static_editor
             const auto& Now = m_Parts.Whole(Desc);
             return (Now.m_Errors.empty() ? std::string{} : std::string("(the checks refuse this model: PartsMistakes says why)\n")) + parts_text::Describe(m_Parts.m_Source, Now);
         } };
-        xeditor::lambda_query_cmd m_PartsSliders{ m_Undo, "PartsSliders", "Every slider (input) of the model's parts file, one a line: where it stands now, what the file says, its range and step, and what it is for. A slider's value is kept by the model, not in the file; SetPartsParameter moves one. Usage: PartsSliders", [this]() -> std::string
+        xeditor::lambda_query_cmd m_PartsSliders{ m_Undo, "PartsSliders", "Every slider (input) of the model's parts file, one a line: its real value now and its place in the range (at 0 the smallest, at 1 the largest), what the file says, its range and step, and what it is for. A slider's value is kept by the model, not in the file; SetPartsParameter moves one. Usage: PartsSliders", [this]() -> std::string
         {
             if (!m_Document.m_pDescriptor) return "PartsSliders: nothing loaded";
             auto& Desc = static_cast<xgeom_static::descriptor&>(*m_Document.m_pDescriptor);
@@ -406,7 +465,7 @@ namespace xgeom_static_editor
             for (auto& P : m_Parts.m_Source.m_Params)
             {
                 const bool bMoved = parts_panel::IsChanged(Desc, P);
-                Out += std::format("  {:<{}} = {:g}   ({}; {:g} to {:g}{})   {}\n", P.m_Name, Width, parts_panel::ValueOf(Desc, P), bMoved ? std::format("moved, the file says {:g}", P.m_Value) : std::string("as the file says"),
+                Out += std::format("  {:<{}} = {:g}{}   ({}; {:g} to {:g}{})   {}\n", P.m_Name, Width, parts_panel::ValueOf(Desc, P), parts_panel::PlaceText(P, parts_panel::ValueOf(Desc, P)), bMoved ? std::format("moved, the file says {:g}", P.m_Value) : std::string("as the file says"),
                                    P.m_Min, P.m_Max, P.m_Step > 0 ? std::format(" in steps of {:g}", P.m_Step) : std::string{}, P.m_Help);
             }
             return Out;

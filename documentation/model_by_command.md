@@ -38,9 +38,8 @@ xeditorcli ListLibraries
 answers the project's library and its folder, for example `ADEB2E3BF97B6E03  D:\Games\MyProject.lionprj  [project root]`.
 Answers end without a line break. The first word is the library's id. Paths below may be full, or start at the project's folder.
 
-A new model needs an id of its own: 16 hex digits, the last one odd (1, 3, 5, 7, 9, B, D or F), for example
-`5A3C91E07B24D6F1`. Take digits at random. A model's full name is its id followed by the kind's id; the kind of a model is
-`E5359948C52D26D1`.
+A new model needs an id of its own. `xeditorcli NewId` answers one, for example `5A3C91E07B24D6F1` (16 hex digits, the
+last one odd). A model's full name is its id followed by the kind's id; the kind of a model is `E5359948C52D26D1`.
 
 ```
 xeditorcli CreateAsset -Library ADEB2E3BF97B6E03 -Type E5359948C52D26D1 -Asset 5A3C91E07B24D6F1E5359948C52D26D1 -Parent ADEB2E3BF97B6E03C4D90C5F0CC43021 -Name "stool"
@@ -99,7 +98,8 @@ xeditorcli stool\PartsDescribe
 xeditorcli stool\PartsMistakes
 ```
 
-`PartsDescribe` lists every part as the model stands now. `PartsMistakes` says `good`, or what the checks refuse.
+`PartsDescribe` lists every part as the model stands now. `PartsMistakes` says `good`, or what the checks refuse. It also
+warns about a material whose Path names no material of the project (the model is still made, in the plain colour).
 `PartsSliders` lists every slider: where it stands, what the file says, its range and what it is for.
 
 As a picture:
@@ -170,7 +170,7 @@ The long way does the same by hand, and is how to change one of them afterwards:
 
 A parts file names a material of the project. When the project has none that fits, make one: three textures (colour, normal, and
 one that holds roughness and metal), then a material that uses them. Every step is a command, and a material made this way can be
-named in a parts file like any other. Ids are yours to choose (16 hex digits, odd, not in use); `<lib>` is the library's id.
+named in a parts file like any other. `NewId` answers an id each time it is asked; `<lib>` is the library's id.
 
 1. Make the four assets, here in the library's top folder (texture type `6701D481518BD833`, material instance type `B673C5DA4A4A70AD`, folder type `C4D90C5F0CC43021`):
 
@@ -225,7 +225,26 @@ level, the entity that wears the model gets them by one command of the level:
 xeditorcli MyLevel\LightsFromParts -Scene <scene> -Id <entity>
 ```
 
-It answers `Put on 1 lamp: flame`. The lamps are part of that entity: they move, are deleted, undone, saved and placed
+The whole way from a finished model to a level, by command (`<model>` is the model's id, the 16 digits without the kind):
+
+```
+xeditorcli ListLevels                                   the levels, each with its id
+xeditorcli OpenLevel -Level <level>                     from here its commands begin with the level's name
+xeditorcli MyLevel\ListScenes                           <scene>: the id of the scene the model goes into
+xeditorcli NewId                                        an id; its last 8 digits are the new entity's <entity>
+xeditorcli MyLevel\CreateEntity -Scene <scene> -Id <entity> -Folder 0 -Components Transform,Mesh
+xeditorcli MyLevel\SetProperty -Scene <scene> -Id <entity> -Component 3478FF1169E53A3D -Path Mesh/Geom -TypeGuid 30476318 -Before "0, E5359948C52D26D1" -After "<model>, E5359948C52D26D1"
+xeditorcli MyLevel\LightsFromParts -Scene <scene> -Id <entity>
+xeditorcli MyLevel\CollisionFromParts -Scene <scene> -Id <entity>
+xeditorcli MyLevel\Save
+```
+
+`DescribeEntity -Scene <scene> -Id <entity>` lists what an entity has, each property with its path and TypeGuid, which is
+where the numbers of the `SetProperty` line come from; `Translate` puts the entity in its place. Each line is one step of
+the level's `Undo`. An entity that is already in the level: `ListEntities -Scene <scene>` gives their ids.
+
+It answers `Put on 1 lamp: flame`; a model that takes lamp posts from another file (`use`) answers with each one's name,
+`Put on 2 lamps: a/flame, b/flame`. The lamps are part of that entity: they move, are deleted, undone, saved and placed
 again as a prefab together with it, and no lamp stands alone in the level. `-Check 1` only says what it would do.
 When the model's file changes later, the level keeps the lamps it has until the command runs again: it then answers
 that they differ, and `-Replace 1` takes the file's. A person sees the same in the inspector: `Update lamps` beside
@@ -236,14 +255,18 @@ that they differ, and `-Replace 1` takes the file's. A person sees the same in t
 Three ways, each one step of the editor's Undo. Each answers with a receipt:
 
 ```
-stool\SetPartsParameter -Name height -Value 2.6     ok: height = 2.6 (was 2.2; 1.5 to 3)
-stool\SetPartsParameter -Name height -Value 3       at_limit: height = 3 (was 2.6; the top of 1.5 to 3)
+stool\SetPartsParameter -Name height -Value 2.4     ok: height = 2.4, at 0.6 (was 2.2; 1.5 to 3)
+stool\SetPartsParameter -Name height -At 0.5        ok: height = 2.25, at 0.5 (was 2.4; 1.5 to 3)
+stool\SetPartsParameter -Name height -Value 3       at_limit: height = 3, at 1 (was 2.25; the top of 1.5 to 3)
 stool\SetPartsParameter -Name height -Value 9       rejected: nothing was changed. 9 is outside the range of 'height', 1.5 to 3; it stays at 3
 stool\PartsEdit -Do set -Record Part -Row seat -Column Size -Index 1 -Text "0.04"
                                                     ok: seat.Size[1] = 0.04; line 25; checked the file: good
 ```
 
-A slider takes only a name the file has and a value inside its range (`PartsSliders` lists both). `PartsEdit` does what it is
+A slider has one number, its real value (metres, a count, degrees): the panel shows it, the file holds it, `-Value` takes
+it. Beside it stands its place in the range, `at 0` the smallest and `at 1` the largest; `-At` takes that instead and
+turns it into the real value, on the slider's steps. Use `-At` for "a little more" or "half way" without reading the range
+first. A slider takes only a name the file has and a value inside its range (`PartsSliders` lists both). `PartsEdit` does what it is
 asked even when the model is then not good: its receipt says `checked the file: NOT good` with the first thing to correct,
 `PartsEditInfo` says all of it, and `PartsMistakes` what the checks say about the model with its sliders.
 
@@ -270,8 +293,10 @@ xeditorcli stool\Redo
 xeditorcli stool\Save
 ```
 
-`Undo` takes back the last step, whoever made it: you, or the person with the mouse. After an undone `PartsText` the old
-text is back in the file. `Save` writes the model and its settings to the project; a new model is on disk after its first `Save`. The global
+`Undo` takes back the last step, whoever made it: you, or the person with the mouse, and names it:
+`Undo: done, took back: SetPartsParameter -Name height -Value 2.4`, or `Undo: nothing to take back`. `Redo` answers the
+same way. After an undone `PartsText` the old text is back in the file. `Save` keeps the model as it is, also one the
+checks refuse, and then says so: `Save: saved. The model is NOT good as it stands: ...`. `Save` writes the model and its settings to the project; a new model is on disk after its first `Save`. The global
 `Unsaved` may still name the `Resource database`: that is the project's list of assets, which the person's own Save All
 (`SaveAssets`) writes. It writes every changed asset of the project, so leave it to the person, or ask them. Your model
 does not need it.

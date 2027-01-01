@@ -474,6 +474,8 @@ namespace xgeom_static_editor
                                                 : ImGui::DragFloat("##v", &V, P.m_Step > 0 ? P.m_Step : 0.01f, 0.0f, 0.0f, pForm);
                 if (ImGui::IsItemActivated()) m_Before = Snapshot();
                 m_bHeld |= ImGui::IsItemActive();
+                // the same two numbers a command line shows: the real value, and the place in the range
+                if (P.m_Max > P.m_Min && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) ImGui::SetTooltip("%s = %g%s of %g to %g", P.m_Name.c_str(), V, PlaceText(P, V).c_str(), P.m_Min, P.m_Max);
                 if (bMoved && P.m_Step > 0)
                 {
                     V = xparts::Snap(P, V);
@@ -599,6 +601,12 @@ namespace xgeom_static_editor
             return N.m_X * N.m_X + N.m_Y * N.m_Y + N.m_Z * N.m_Z > 1.0e-24f && N.m_X * ToEye.m_X + N.m_Y * ToEye.m_Y + N.m_Z * ToEye.m_Z > 0.0f;
         }
         // What the checks say about the model as the sliders stand, a line each, then the parts they name. "good" when nothing.
+        // A slider's place in its range as words: ", at 0.73" (0 the smallest, 1 the largest); nothing for a slider without a range
+        static std::string PlaceText(const xparts::param& P, float Value) noexcept
+        {
+            if (!(P.m_Max > P.m_Min)) return {};
+            return std::format(", at {:.3g}", std::clamp((Value - P.m_Min) / (P.m_Max - P.m_Min), 0.0f, 1.0f));
+        }
         std::string Mistakes(const xgeom_static::descriptor& Desc) noexcept
         {
             if (!m_Why.empty()) return m_Why;
