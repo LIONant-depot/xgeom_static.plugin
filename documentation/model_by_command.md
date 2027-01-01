@@ -29,6 +29,11 @@ each with a place. The format is in [parts_format.md](parts_format.md); read it 
 
 Write the file anywhere, for example in the project's folder as `Assets/Parts/stool.new.xparts`.
 
+Three things of that page a first model often misses. Something of wood: write version 5 and give the wood `Grain` 1, so
+the texture runs along each board and spoke ("The grain of wood"). Something that repeats round a centre, like the spokes of
+a wheel: one part and a `Repeat` record, not twelve parts. A door, a lid, a handle that turns: a `Hinge` record, no sines
+of your own.
+
 ## 2. Make an empty model and open it
 
 ```
@@ -140,7 +145,8 @@ xeditorcli stool\PartsMaterials
 ```
 
 lists the file's materials and what each wears now, and then every material of the project that a `Path` can name. Beside
-each project material stand the picture files it is made of (`Parts wood   (pictures: wood_base_01_diff, wood_polished_01_spec)`),
+each project material stand the picture files it is made of and the average of its colour picture, in numbers and a
+word (`Parts wood   (pictures: wood_base_01_diff, wood_polished_01_spec; colour about 0.51 0.41 0.32, brown)`),
 which is how to choose one without trying it blind; what it really looks like on the model, `Picture` shows. Take a
 name from that list as it is written, and put it on a material of the file:
 
@@ -300,7 +306,9 @@ xeditorcli stool\Save
 `Undo: done, took back edit 1: SetPartsParameter -Name height -Value 2.4`, or `Undo: nothing to take back`. A done
 edit's receipt ends with its number (`; edit 1`); `Undo -Edit 1` takes back exactly that edit, and refuses when another
 edit came after it (yours or the person's), saying which. `Redo` answers the
-same way. After an undone `PartsText` the old text is back in the file. `Save` keeps the model as it is, also one the
+same way. An edit that cannot be taken back says so and stays the last edit: `Undo: NOT done, edit 1 stays: the parts file
+could not be written back: ... (is it open or read only?)`; remove the cause and send `Undo` again. Read the first words:
+only `Undo: done` means it is back. After an undone `PartsText` the old text is back in the file. `Save` keeps the model as it is, also one the
 checks refuse, and then says so: `Save: saved. The model is NOT good as it stands: ...`. `Save` writes the model and its settings to the project; a new model is on disk after its first `Save`. The global
 `Unsaved` may still name the `Resource database`: that is the project's list of assets, which the person's own Save All
 (`SaveAssets`) writes. It writes every changed asset of the project, so leave it to the person, or ask them. Your model
@@ -321,4 +329,7 @@ So ask `PartsDescribe` or read the file again before you change something: it ma
 | `A required option is missing` | `help <Command>` says what it takes |
 | `PartsText: nothing was changed. The new text is not good: ...` | Correct what the lines say, and send it again |
 | `Compile: 1 validation error(s)` and a line | The line says what the model lacks |
+| `Picture: the picture before this one is still being written` | One picture at a time: ask `PictureInfo` until it says `written`, then send the next |
+| `PartsText: this model has its parts file already` | Leave `-Name` away: it is only for a model's first text |
+| `Undo: NOT done, edit N stays: ...` | Nothing was taken back. The words after the colon say why; remove the cause, then `Undo` again |
 | Nothing answers | The editor is not open, or it listens on another pipe (the environment's `XEDITOR_PIPE`) |

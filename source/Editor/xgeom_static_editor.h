@@ -12,6 +12,7 @@
 #include "source/Tools/Editor/xeditor_mesh_budget.h"
 #include "source/Tools/Editor/xeditor_transform_gizmo.h"
 #include "source/Tools/Editor/xeditor_frame_tasks.h"
+#include "dependencies/xbmp_tools/src/xbmp_tools.h"
 #include "source/Tools/Editor/xeditor_thumbnail_camera_fit.h"
 #include "dependencies/xresource_pipeline_v2/source/editor/xresource_editor_inspector_pickers.h"
 #include "plugins/xgeom_static.plugin/source/xgeom_static_descriptor.h"
@@ -513,7 +514,7 @@ namespace xgeom_static_editor
             auto PicturesOf = [&](const std::wstring& Descriptors, std::uint64_t Instance) -> std::string
             {
                 std::ifstream In(std::filesystem::path(std::format(L"{}\\MaterialInstance\\{}.desc\\Descriptor.txt", Descriptors, Folder(Instance))));
-                std::string Line, Out; std::set<std::string> Seen;
+                std::string Line, Out, ColourFile; std::set<std::string> Seen;
                 while (std::getline(In, Line))
                 {
                     if (Line.find("/Texture\"") == std::string::npos) continue;
@@ -521,17 +522,54 @@ namespace xgeom_static_editor
                     std::uint64_t G = 0;
                     if (H == std::string::npos || std::from_chars(Line.data() + H + 1, Line.data() + Line.size(), G, 16).ec != std::errc() || G == 0) continue;
                     std::ifstream Tex(std::filesystem::path(std::format(L"{}\\Texture\\{}.desc\\Descriptor.txt", Descriptors, Folder(G))));
+                    bool bColour = false;
                     for (std::string I; std::getline(Tex, I);)
                     {
+                        if (I.find("Texture/Usage\"") != std::string::npos) { bColour = I.find("\"COLOR\"") != std::string::npos; continue; }
                         if (I.find("ilename\"") == std::string::npos && I.find("ileName\"") == std::string::npos) continue;
                         const auto E = I.rfind('"'); const auto B = E == std::string::npos || E == 0 ? std::string::npos : I.rfind('"', E - 1);
                         if (B == std::string::npos || E <= B + 1) continue;
                         std::string File = I.substr(B + 1, E - B - 1);
+                        if (bColour && ColourFile.empty()) ColourFile = File;
                         if (const auto S = File.find_last_of("\\/"); S != std::string::npos) File = File.substr(S + 1);
                         if (const auto D = File.rfind('.'); D != std::string::npos) File = File.substr(0, D);
                         if (File.empty() || !Seen.insert(File).second || Seen.size() > 4) continue;
                         Out += (Out.empty() ? "" : ", ") + File;
                     }
+                }
+                // The colour picture's average, so a material can be chosen by what it looks like: read once for each file
+                // and kept (a picture is a few megabytes to decode). In the picture's own numbers (sRGB, 0 to 1), with a word.
+                if (!ColourFile.empty() && !Out.empty())
+                {
+                    static std::map<std::wstring, std::string> s_Average;
+                    std::string Path; for (std::size_t k = 0; k < ColourFile.size(); ++k) { if (ColourFile[k] == '\\' && k + 1 < ColourFile.size() && ColourFile[k + 1] == '\\') ++k; Path += ColourFile[k]; }
+                    const std::wstring Full = (std::filesystem::path(Descriptors).parent_path() / std::filesystem::path(Path)).wstring();
+                    auto It = s_Average.find(Full);
+                    if (It == s_Average.end())
+                    {
+                        std::string Said;
+                        xbitmap Bmp;
+                        if (auto Err = xbmp::tools::loader::LoadSTDImage(Bmp, Full); !Err && Bmp.getWidth() && Bmp.getHeight())
+                        {
+                            const auto Px = std::as_const(Bmp).getMip<xcolori>(0);
+                            const std::size_t Step = std::max<std::size_t>(1, Px.size() / 65536);
+                            double R = 0, G = 0, B = 0; std::size_t n = 0;
+                            for (std::size_t k = 0; k < Px.size(); k += Step, ++n) { R += Px[k].m_R; G += Px[k].m_G; B += Px[k].m_B; }
+                            if (n)
+                            {
+                                R /= n * 255.0; G /= n * 255.0; B /= n * 255.0;
+                                const double Hi = std::max({ R, G, B }), Lo = std::min({ R, G, B }), L = (Hi + Lo) / 2, C = Hi - Lo;
+                                double H = 0; if (C > 1e-6) { H = Hi == R ? std::fmod((G - B) / C + 6.0, 6.0) : Hi == G ? (B - R) / C + 2 : (R - G) / C + 4; H *= 60; }
+                                const char* pTone = L < 0.2 ? "dark " : L > 0.7 ? "light " : "";
+                                const char* pHue  = C < 0.08 ? (L < 0.12 ? "black" : L > 0.85 ? "white" : "grey")
+                                                  : H < 20 || H >= 340 ? "red" : H < 50 ? (L < 0.55 ? "brown" : "orange") : H < 70 ? "yellow" : H < 170 ? "green" : H < 200 ? "cyan" : H < 260 ? "blue" : H < 300 ? "purple" : "pink";
+                                const bool bPlain = C < 0.08 && (L < 0.12 || L > 0.85);
+                                Said = std::format("; colour about {:.2f} {:.2f} {:.2f}, {}{}", R, G, B, bPlain ? "" : pTone, pHue);
+                            }
+                        }
+                        It = s_Average.emplace(Full, std::move(Said)).first;
+                    }
+                    Out += It->second;
                 }
                 return Out;
             };

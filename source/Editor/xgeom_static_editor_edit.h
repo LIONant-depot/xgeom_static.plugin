@@ -150,11 +150,21 @@ namespace xgeom_static_editor
 
         void Undo(xundo::undo_file& File) noexcept override
         {
-            m_Doc.Restore(xeditor::ReadString(File));
+            // The file first: when it cannot be written back, nothing is put back and the step says so (it stays the last edit)
+            const std::string Doc = xeditor::ReadString(File);
             const std::string Path = xeditor::ReadString(File), Text = xeditor::ReadString(File);
-            if (Path.empty()) return;
+            if (Path.empty()) { m_Doc.Restore(Doc); return; }
             const std::wstring W = parts_text::Wide(Path);
-            if (xparts_writer::ReadAll(W) != Text) { (void)xparts_writer::WriteAll(W, Text); m_Box.m_bCompile = true; }
+            if (xparts_writer::ReadAll(W) != Text)
+            {
+                if (!xparts_writer::WriteAll(W, Text))
+                {
+                    m_UndoProblem = std::format("the parts file could not be written back: {} (is it open or read only?); the model and its file are as they were", Path);
+                    return;
+                }
+                m_Box.m_bCompile = true;
+            }
+            m_Doc.Restore(Doc);
             m_Box.m_Last    = "the last edit was undone";
             m_Box.m_Checker = xparts_writer::Check(W);
         }
