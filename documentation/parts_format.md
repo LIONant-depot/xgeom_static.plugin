@@ -72,7 +72,7 @@ any number between Min and Max, also 4.5: a parameter that counts things needs `
 
 | Shape | What `Size` means | Its Args |
 |---|---|---|
-| `box` | width, height, depth | `bevel`: metres cut off every edge at 45 degrees, so the edge catches the light (default 0, none) |
+| `box` | width, height, depth | `bevel`: metres cut off every edge at 45 degrees, so the edge catches the light (default 0, none). `round`: in how many flat strips that bevel turns: 1 (default) is the plain cut, 2, 4, 6 or 8 make a rounded edge of radius `bevel` |
 | `wedge` | width, height, depth | `top`: the top's width (X) as a part of the bottom's, 0 to 1. The default 0 makes a ridge along Z, like a roof; 0.5 a trapezoid. The depth is not changed |
 | `cyl` | a cylinder standing on Y: its width (X), its height, its depth (Z) | `sides` (default 16), `top`: the top's width as a part of the bottom's, 0 to 1 (0 makes a cone, 0.5 a taper). `bevel`: metres cut off the two rims at 45 degrees. `hole`: the width of a hole through it from top to bottom, as a part of the outer width, 0 to 0.98: a pipe, a wheel's rim, a round wall. `sweep`: degrees, under 360 for a part of the turn only: a piece of cake, or with `hole` a box bent round (a sill on a round wall, one stone of a well) |
 | `sphere` | its three widths | `sides` (default 16) |
@@ -89,6 +89,12 @@ model read as an object. `bevel` on a `box` or a `cyl` cuts its edges at 45 degr
 smoothly across the cut. The part still fills the same box, so sizes, `On` and the checks are as before. A box goes from 12
 triangles to 44 and a cylinder gains four triangles a side; raise the `Triangles` budget with it. A bevel must be less than
 half of the part's thinnest side, and the checker says so. 3 to 5 mm suits furniture.
+
+**A rounded edge.** `round` on a `box` that has a `bevel` turns the cut into a quarter circle of that radius, made of 2, 4, 6
+or 8 flat strips (`round` 1, the default, is the plain cut). Use it where the edge is large enough to be seen as a shape: a
+cushion, a bar of soap, a river stone, a moulded case; 2 or 4 strips are enough for most. For the few millimetres of a
+furniture edge the plain bevel looks the same and costs far less. A rounded box has 12 x (round + 1) x (round + 1)
+triangles: 108 for 2 strips, 300 for 4, 972 for 8. `round` without a `bevel`, or another number of strips, is refused in words.
 
 **Where the corners of a round shape are.** `cyl`, `sphere`, `ring` and `lathe` have `sides` corners round their Y axis, evenly
 spaced, the first one on the part's +X side. A `cyl` with 6 sides has corners at 0, 60, 120 ... degrees and its flat faces in

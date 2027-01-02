@@ -385,6 +385,45 @@ namespace xparts
             for( int c = 0; c < 8; ++c ) Out( V[c][0], V[c][1], V[c][2] );      // the eight corners
         }
 
+        // A box with its edges and corners rounded: a quarter circle of radius Bevel in Round flat strips (2, 4, 6 or 8) where
+        // BevelBox has one. Each face is a grid whose outer rows bend round the edge: a point of the plain box's surface is pulled
+        // to the inner box (the box smaller by Bevel on every side) and pushed out again by Bevel, which puts it on the face, on an
+        // edge's quarter cylinder or on a corner's eighth of a sphere, with the normal that belongs there. The rows are spaced so
+        // the strips are of even angle. 12 x (Round + 1) squared triangles: 108 for Round 2, 300 for 4, 972 for 8.
+        inline void RoundBox( mesh& M, const vec3& Size, float Bevel, int Round )
+        {
+            const int   n = std::max( 1, Round / 2 );                       // strips on each face's side of an edge
+            const vec3  H = { Size[0] * 0.5f, Size[1] * 0.5f, Size[2] * 0.5f };
+            // where the rows of a face lie along one of its own axes (half length h): n + 1 on each side, from the edge inwards
+            auto Rows = [&]( float h )
+            {
+                std::vector<float> R;
+                for( int i = 0; i <= n; ++i ) R.push_back( -( h - Bevel ) - Bevel * std::tan( 0.785398163f * float( n - i ) / float( n ) ) );
+                for( int i = n; i >= 0; --i ) R.push_back(  ( h - Bevel ) + Bevel * std::tan( 0.785398163f * float( n - i ) / float( n ) ) );
+                return R;
+            };
+            for( int a = 0; a < 3; ++a ) for( int s = -1; s <= 1; s += 2 )
+            {
+                const int  b = ( a + 1 ) % 3, c = ( a + 2 ) % 3;
+                const auto Rb = Rows( H[b] ), Rc = Rows( H[c] );
+                const int  W = int( Rb.size() );
+                std::vector<std::int32_t> I( Rb.size() * Rc.size() );
+                for( int j = 0; j < int( Rc.size() ); ++j ) for( int i = 0; i < W; ++i )
+                {
+                    vec3 P; P[a] = float( s ) * H[a]; P[b] = Rb[i]; P[c] = Rc[j];
+                    vec3 In, N;
+                    for( int k = 0; k < 3; ++k ) In[k] = std::clamp( P[k], -( H[k] - Bevel ), H[k] - Bevel );
+                    N = Norm( Sub( P, In ) );
+                    I[j * W + i] = M.Corner( { In[0] + N[0] * Bevel, In[1] + N[1] * Bevel, In[2] + N[2] * Bevel }, N );
+                }
+                for( int j = 0; j + 1 < int( Rc.size() ); ++j ) for( int i = 0; i + 1 < W; ++i )
+                {
+                    const std::int32_t q0 = I[j * W + i], q1 = I[j * W + i + 1], q2 = I[( j + 1 ) * W + i + 1], q3 = I[( j + 1 ) * W + i];
+                    if( s > 0 ) M.Quad( q0, q1, q2, q3 ); else M.Quad( q3, q2, q1, q0 );
+                }
+            }
+        }
+
         // A box whose top is narrower along X than its bottom: Top is the top's width as a part of the bottom's (0 = a ridge).
         inline void Wedge( mesh& M, const vec3& Size, float Top )
         {
@@ -1499,10 +1538,13 @@ namespace xparts
 
             if( P.m_Shape == "box" )
             {
-                Allowed( { "bevel" } );
+                Allowed( { "bevel", "round" } );
                 const float Bevel = ArgNumber( "bevel", 0, 0, 1000 );
+                const float Round = ArgNumber( "round", 1, 1, 8 );
                 if( Ok && Bevel * 2 >= std::min( { Size[0], Size[1], Size[2] } ) ) { Bad( std::format( "{}: Arg bevel is {} m, and the part is only {} m at its thinnest; a bevel must be less than half of that", Where, Bevel, std::min( { Size[0], Size[1], Size[2] } ) ) ); Ok = false; }
-                if( Ok ) { if( Bevel > 0 ) BevelBox( Mesh, Size, Bevel ); else Box( Mesh, Size ); }
+                if( Ok && Round != 1 && Bevel <= 0 ) { Bad( std::format( "{}: Arg round is {} and there is no bevel: round says in how many strips the bevel turns, so give the part a bevel too (its radius in metres)", Where, Round ) ); Ok = false; }
+                if( Ok && Round != 1 && Round != 2 && Round != 4 && Round != 6 && Round != 8 ) { Bad( std::format( "{}: Arg round is {}: write 1 (the plain bevel, one flat strip), or 2, 4, 6 or 8 strips for a rounder edge", Where, Round ) ); Ok = false; }
+                if( Ok ) { if( Bevel > 0 && Round > 1 ) RoundBox( Mesh, Size, Bevel, int( Round ) ); else if( Bevel > 0 ) BevelBox( Mesh, Size, Bevel ); else Box( Mesh, Size ); }
             }
             else if( P.m_Shape == "cyl" )
             {
