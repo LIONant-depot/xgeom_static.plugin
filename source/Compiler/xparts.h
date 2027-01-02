@@ -660,11 +660,13 @@ namespace xparts
             std::vector<float>  m_Angle     = { 55, 45, 40, 40 };   // degrees away from the parent
             std::vector<float>  m_Length    = { 0.5f, 0.55f, 0.5f, 0.5f };   // a child's length as a part of its parent's
             std::vector<float>  m_Bend      = { 0, 0, 0, 0 };       // the curve: sideways at even places from root to tip, as a part of the length
+            int                 m_LeafCount = 0;                    // leaf cards on each limb of the last level (0: a bare tree)
+            float               m_LeafSize  = 0.5f;                 // a card's side in metres: one whole picture of the leaf material
         };
 
         // -> empty, or what is wrong with the result (a branch under the floor). Fills M with the tree inside the box Size,
         // its foot on the middle of the box's bottom. Branches says how many tubes were made.
-        inline std::string Tree( mesh& M, const vec3& Size, const tree_desc& D, int& Branches )
+        inline std::string Tree( mesh& M, mesh& Leaves, const vec3& Size, const tree_desc& D, int& Branches )
         {
             struct limb { std::vector<vec3> m_Pts; float m_R0, m_R1; int m_Level; };
             std::uint32_t Count = 0;
@@ -686,7 +688,10 @@ namespace xparts
             };
             auto Length = [&]( const limb& L ) { float s = 0; for( std::size_t i = 1; i < L.m_Pts.size(); ++i ) s += Len( Sub( L.m_Pts[i], L.m_Pts[i - 1] ) ); return s; };
 
-            const float H = Size[1];
+            // (with leaves the wood is made for a box one card smaller on every side, so the cards stay inside the promise too)
+            const float Card = D.m_LeafCount > 0 ? D.m_LeafSize : 0.0f;
+            if( Card * 3 > std::min( { Size[0], Size[1], Size[2] } ) ) return std::format( "its leaf cards are {} m (the leaf material's Size) and its box is only {} m at its smallest: a card is at most a third of that", Card, std::min( { Size[0], Size[1], Size[2] } ) );
+            const float H = Size[1] - Card;
             std::vector<limb> Limbs;
             {   // the trunk: straight up, bent sideways by the curve towards a side the seed picks
                 limb T; T.m_Level = 0; T.m_R0 = D.m_Radius * H; T.m_R1 = T.m_R0 * D.m_Tip;
@@ -736,14 +741,30 @@ namespace xparts
                 Top = std::max( Top, P[1] + L.m_R1 ); Low = std::min( Low, P[1] );
                 Wide[0] = std::max( Wide[0], std::abs( P[0] ) + L.m_R0 ); Wide[1] = std::max( Wide[1], std::abs( P[2] ) + L.m_R0 );
             }
-            const float Fit = std::min( { H / Top, Size[0] * 0.5f / Wide[0], Size[2] * 0.5f / Wide[1] } );
+            const float Fit = std::min( { H / Top, ( Size[0] * 0.5f - Card ) / Wide[0], ( Size[2] * 0.5f - Card ) / Wide[1] } );
             if( Low < -0.02f * H ) return std::format( "a branch of it ends {:.2f} m under its own foot; lower Arg angle, or raise the second number of Arg trunk so the first branch leaves higher", -Low * Fit );
-            const vec3  Foot = { 0, -H * 0.5f, 0 };
+            const vec3  Foot = { 0, -Size[1] * 0.5f, 0 };
             for( auto& L : Limbs )
             {
                 for( auto& P : L.m_Pts ) P = Add( Foot, Mul( P, Fit ) );
                 const int Sides = std::max( 3, D.m_Sides - 2 * L.m_Level );
                 Tube( M, L.m_Pts, L.m_R0 * Fit, 0, Sides, L.m_R1 / L.m_R0 );
+                if( D.m_LeafCount <= 0 || L.m_Level != D.m_Levels ) continue;
+                // Leaf cards on a limb of the last level: a square that starts at the limb and reaches away from it, with two
+                // faces (a material shows one side only), each face the whole picture once (U and V are metres, 0 to the card's side)
+                for( int c = 0; c < D.m_LeafCount; ++c )
+                {
+                    vec3 Pos, Dir; At( L, 0.25f + 0.75f * ( float( c ) + Rnd() ) / float( D.m_LeafCount ), Pos, Dir );
+                    const vec3  Side = std::abs( Dir[1] ) < 0.9f ? Norm( Cross( { 0, 1, 0 }, Dir ) ) : Norm( Cross( { 1, 0, 0 }, Dir ) ), Up = Cross( Dir, Side );
+                    const float a    = Rnd() * 2 * pi_v;
+                    const vec3  Out  = Add( Mul( Side, std::cos( a ) ), Mul( Up, std::sin( a ) ) ), N = Norm( Cross( Dir, Out ) );
+                    const vec3  X    = Mul( Dir, Card * 0.5f ), Y = Mul( Out, Card );
+                    const vec3  Q[4] = { Sub( Pos, X ), Add( Pos, X ), Add( Add( Pos, X ), Y ), Add( Sub( Pos, X ), Y ) };
+                    const float U[4] = { 0, Card, Card, 0 }, V[4] = { 0, 0, Card, Card };
+                    std::int32_t F[4], B[4];
+                    for( int k = 0; k < 4; ++k ) { F[k] = Leaves.Wrapped( Q[k], N, U[k], V[k] ); B[k] = Leaves.Wrapped( Q[k], Mul( N, -1.0f ), U[k], V[k] ); }
+                    Leaves.Quad( F[0], F[1], F[2], F[3] ); Leaves.Quad( B[3], B[2], B[1], B[0] );
+                }
             }
             M.m_Stretches.clear();      // (a tube's stretches are for touching at the tube's own thickness: a tree touches with its box)
             Branches = int( Limbs.size() );
@@ -1636,6 +1657,7 @@ namespace xparts
             vec3 EndA = { 0, 0, 0 }, EndB = { 0, 0, 0 };
 
             mesh Mesh; float PlateArea = 0;
+            mesh LeafMesh; int iLeafMaterial = -1;       // a tree's leaf cards: a second solid of the same part, in another material
             const bool isTube = P.m_Shape == "tube";
             if( Ok ) for( int a = 0; a < 3; ++a )
             {
@@ -1791,7 +1813,7 @@ namespace xparts
             }
             else if( P.m_Shape == "tree" )
             {
-                Allowed( { "seed", "levels", "sides", "trunk", "branches", "angle", "length", "bend" } );
+                Allowed( { "seed", "levels", "sides", "trunk", "branches", "angle", "length", "bend", "leaves" } );
                 details::tree_desc D;
                 D.m_Seed   = int( ArgNumber( "seed", 1, 1, 99999 ) );
                 D.m_Levels = int( ArgNumber( "levels", 2, 1, 4 ) );
@@ -1815,10 +1837,20 @@ namespace xparts
                 ArgList( "bend",     D.m_Bend,     3, 8, -0.5f, 0.5f,  "the curve: how far sideways the limb is at even places from root to tip, as a part of its length" );
                 D.m_Radius = Trunk[0]; D.m_First = Trunk[1]; D.m_Tip = Trunk[2];
                 if( Ok && D.m_Radius > 0.2f ) { Bad( std::format( "{}: Arg trunk's radius is {} of the height; a trunk is at most 0.2 of it", Where, D.m_Radius ) ); Ok = false; }
+                // leaves "<a material of the file> <cards on each last limb>": the cards are a second solid of the part, in that material
+                if( auto It = Args.find( "leaves" ); It != Args.end() )
+                {
+                    const auto W = Words( It->second ); float n = 0;
+                    for( std::size_t i = 0; i < S.m_Materials.size() && !W.empty(); ++i ) if( S.m_Materials[i].m_Name == W[0] ) iLeafMaterial = int( i );
+                    if( W.size() != 2 || iLeafMaterial < 0 ) { Bad( std::format( "{}: Arg leaves is \"{}\"; write a material of the Material record and how many cards each last limb has, as in \"leaf 3\" (a card is as large as that material's Size)", Where, It->second ) ); Ok = false; }
+                    else if( !Number( W[1], n, std::format( "{}, Arg leaves", Where ) ) ) Ok = false;
+                    else if( n < 1 || n > 12 || n != std::round( n ) ) { Bad( std::format( "{}: Arg leaves asks for {} cards on each last limb; it must be a whole number, 1 to 12", Where, n ) ); Ok = false; }
+                    else { D.m_LeafCount = int( n ); D.m_LeafSize = S.m_Materials[std::size_t( iLeafMaterial )].m_Size; }
+                }
                 if( Ok )
                 {
                     int nBranches = 0;
-                    if( const std::string Why = details::Tree( Mesh, Size, D, nBranches ); !Why.empty() ) { Bad( std::format( "{}: {}", Where, Why ) ); Ok = false; }
+                    if( const std::string Why = details::Tree( Mesh, LeafMesh, Size, D, nBranches ); !Why.empty() ) { Bad( std::format( "{}: {}", Where, Why ) ); Ok = false; }
                 }
             }
             else if( P.m_Shape == "use" ) { Bad( std::format( "{}: the file it uses was not read (a use is taken apart when the file is loaded)", Where ) ); Ok = false; }
@@ -1956,8 +1988,19 @@ namespace xparts
                     So.m_Boxes.push_back( { Mul( Add( A, B ), 0.5f ), { Along, Side, Cross( Along, Side ) }, { Len( Sub( B, A ) ) * 0.5f + r, r, r } } );
                 }
                 if( isCutter ) { M.m_Cutters.push_back( std::move( So ) ); continue; }
+                solid Lf;
+                if( !LeafMesh.m_Corners.empty() )
+                {   // the leaves go where the tree goes: same place, same box for touching; never a collision shape
+                    Lf.m_Name = So.m_Name + ".leaves"; Lf.m_iPart = So.m_iPart; Lf.m_iMaterial = iLeafMaterial; Lf.m_iHinge = So.m_iHinge;
+                    Lf.m_Collide = 0; Lf.m_Grain = 0; Lf.m_Volume = 1e-6f; Lf.m_bSeeThrough = true;
+                    for( auto& Co : LeafMesh.m_Corners ) Lf.m_Corners.push_back( { Place( Co.m_Pos, false ), Place( Co.m_Normal, true ), Co.m_isWrapped, Co.m_U, Co.m_V } );
+                    for( auto& T : LeafMesh.m_Triangles ) Lf.m_Triangles.push_back( ( nFlips & 1 ) ? std::array<std::int32_t, 3>{ T[0], T[2], T[1] } : T );
+                    Lf.m_EndA = So.m_EndA; Lf.m_EndB = So.m_EndB; Lf.m_Pieces = So.m_Pieces; Lf.m_Boxes = So.m_Boxes;
+                    Lf.m_Box = So.m_Box; for( auto& Co : Lf.m_Corners ) Lf.m_Box.Add( Co.m_Pos );     // (the wood's box and the cards': the leaves stand where their tree stands)
+                }
                 ByPart[P.m_Name].push_back( int(M.m_Solids.size()) );
                 M.m_Solids.push_back( std::move( So ) );
+                if( !Lf.m_Corners.empty() ) { ByPart[P.m_Name].push_back( int(M.m_Solids.size()) ); M.m_Solids.push_back( std::move( Lf ) ); }
             }
         }
         Values.erase( "k" );

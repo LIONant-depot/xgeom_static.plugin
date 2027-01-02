@@ -80,7 +80,7 @@ any number between Min and Max, also 4.5: a parameter that counts things needs `
 | `lathe` | the box the turned shape fills: width, height, depth | `profile` (required): the name of an outline. `sides` (default 24). `sweep`: degrees, under 360 for a part of a turn |
 | `plate` | width, height, thickness (Z) | `profile` (required): the name of an outline in the Profile record. The outline is drawn on the plate's face and pushed through its thickness: a gable, an arch, a bracket, a letter |
 | `tube` | its thickness, then `"0" "0"` | `path` (required): the name of a path. `bend`: the radius corners are rounded with, 0 for sharp. `sides` (default 12). `taper`: the thickness at the far end as a part of the thickness at the start (0.5 ends half as thick; default 1). `turn`: degrees the section is turned round the tube |
-| `tree` | the box the tree stays in: width, height, depth | a bare tree, see "A tree" below. `seed`, `levels` (1 to 4, default 2), `sides` (default 8), and the lists `trunk`, `branches`, `angle`, `length`, `bend` |
+| `tree` | the box the tree stays in: width, height, depth | a bare tree, see "A tree" below. `seed`, `levels` (1 to 4, default 2), `sides` (default 8), and the lists `trunk`, `branches`, `angle`, `length`, `bend`; `leaves`: a material and how many cards a last limb has |
 | `use` | `"0" "0" "0"`: the used model has its own size | `file` (required): another parts file. Every other Arg sets one input of that file. See "Using another parts file as a part" |
 
 Every shape also has the Arg `if`: the part is only there when the formula is not 0 (for a part that a parameter switches on).
@@ -97,7 +97,7 @@ cushion, a bar of soap, a river stone, a moulded case; 2 or 4 strips are enough 
 furniture edge the plain bevel looks the same and costs far less. A rounded box has 12 x (round + 1) x (round + 1)
 triangles: 108 for 2 strips, 300 for 4, 972 for 8. `round` without a `bevel`, or another number of strips, is refused in words.
 
-**A tree.** `Shape "tree"` is a trunk and up to four levels of branches, without leaves for now. It is one part like any
+**A tree.** `Shape "tree"` is a trunk and up to four levels of branches, bare or with leaf cards. It is one part like any
 other: sliders, the checker, the budget, Undo. Its foot stands on the middle of the bottom of its box, and the tree is made
 to fit the box: as tall as `Size` says, or smaller when it would be too wide, so another seed never breaks the file.
 
@@ -122,6 +122,15 @@ The lists need one number for each level. The curve leans the trunk to a side th
 the sky. The example above is 1,506 triangles (66 limbs); a fourth level about triples that, and `sides` is the cheapest
 saving. The checker refuses in words: a list that is too short, an angle above 120, a child longer than its parent, more than
 4 levels, a branch that ends under the tree's own foot. For touching and collision the tree counts as its box for now.
+
+**Leaves.** `"oak" "leaves" "leaf 2"` puts two leaf cards on every limb of the last level, in the material `leaf` of the
+file's Material record. A card is a square that starts at its limb and reaches away from it; it shows one whole picture of
+the material, and its side is that material's `Size` (so `Size 0.9` gives cards of 0.9 m). The material must cut out by
+its picture (in the test project: `Parts leaf`). Each card has two faces, so it is 4 triangles: the example with `leaf 2`
+has 90 cards, 360 triangles more (1,866 in all). Few, large cards read better and cost less than many small ones. The
+cards are a second solid of the part, named `oak.leaves` in the checker's list; they are never a collision shape. With
+leaves the wood is made one card smaller on every side, so the whole tree still stays in its box. Refused in words: a
+material that is not in the file, a count that is not 1 to 12, a card larger than a third of the box.
 
 **Where the corners of a round shape are.** `cyl`, `sphere`, `ring` and `lathe` have `sides` corners round their Y axis, evenly
 spaced, the first one on the part's +X side. A `cyl` with 6 sides has corners at 0, 60, 120 ... degrees and its flat faces in
