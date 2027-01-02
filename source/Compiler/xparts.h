@@ -644,6 +644,113 @@ namespace xparts
         }
     }
 
+    namespace details
+    {
+        // A bare tree: a trunk and up to four levels of branches, each a bent tube that thins to its tip. Everything about one
+        // individual comes from the seed, so the same file with another seed is another tree of the same kind.
+        struct tree_desc
+        {
+            int                 m_Seed      = 1;
+            int                 m_Levels    = 2;                    // levels of branches on the trunk
+            int                 m_Sides     = 8;                    // round the trunk; two fewer each level, never under 3
+            float               m_Radius    = 0.035f;               // the trunk at the floor, as a part of the height
+            float               m_First     = 0.35f;                // where the first branch leaves the trunk, as a part of the height
+            float               m_Tip       = 0.15f;                // a tip's thickness as a part of its own start
+            std::vector<float>  m_Branches  = { 5, 3, 3, 3 };       // children at each level
+            std::vector<float>  m_Angle     = { 55, 45, 40, 40 };   // degrees away from the parent
+            std::vector<float>  m_Length    = { 0.5f, 0.55f, 0.5f, 0.5f };   // a child's length as a part of its parent's
+            std::vector<float>  m_Bend      = { 0, 0, 0, 0 };       // the curve: sideways at even places from root to tip, as a part of the length
+        };
+
+        // -> empty, or what is wrong with the result (a branch under the floor). Fills M with the tree inside the box Size,
+        // its foot on the middle of the box's bottom. Branches says how many tubes were made.
+        inline std::string Tree( mesh& M, const vec3& Size, const tree_desc& D, int& Branches )
+        {
+            struct limb { std::vector<vec3> m_Pts; float m_R0, m_R1; int m_Level; };
+            std::uint32_t Count = 0;
+            auto Rnd = [&]() -> float
+            {
+                std::uint32_t h = ( std::uint32_t( D.m_Seed ) * 9781u + ++Count ) * 2654435761u; h ^= h >> 15; h *= 2246822519u; h ^= h >> 13; h *= 3266489917u; h ^= h >> 16;
+                return float( h & 0xFFFFFF ) / float( 0xFFFFFF );
+            };
+            // the curve at t (0 the root, 1 the tip), less its value at the root so a limb starts where it is put
+            auto Curve = [&]( float t ) -> float
+            {
+                const float x = std::clamp( t, 0.0f, 1.0f ) * float( D.m_Bend.size() - 1 ); const std::size_t i = std::min( std::size_t( x ), D.m_Bend.size() - 2 );
+                return D.m_Bend[i] + ( D.m_Bend[i + 1] - D.m_Bend[i] ) * ( x - float( i ) ) - D.m_Bend[0];
+            };
+            auto At = [&]( const limb& L, float t, vec3& Pos, vec3& Dir )
+            {
+                const float x = std::clamp( t, 0.0f, 1.0f ) * float( L.m_Pts.size() - 1 ); const std::size_t i = std::min( std::size_t( x ), L.m_Pts.size() - 2 );
+                Pos = Add( L.m_Pts[i], Mul( Sub( L.m_Pts[i + 1], L.m_Pts[i] ), x - float( i ) ) ); Dir = Norm( Sub( L.m_Pts[i + 1], L.m_Pts[i] ) );
+            };
+            auto Length = [&]( const limb& L ) { float s = 0; for( std::size_t i = 1; i < L.m_Pts.size(); ++i ) s += Len( Sub( L.m_Pts[i], L.m_Pts[i - 1] ) ); return s; };
+
+            const float H = Size[1];
+            std::vector<limb> Limbs;
+            {   // the trunk: straight up, bent sideways by the curve towards a side the seed picks
+                limb T; T.m_Level = 0; T.m_R0 = D.m_Radius * H; T.m_R1 = T.m_R0 * D.m_Tip;
+                const float a = Rnd() * 2 * pi_v; const vec3 Lean = { std::cos( a ), 0, std::sin( a ) };
+                const int n = std::max( 4, int( D.m_Bend.size() ) - 1 );
+                for( int j = 0; j <= n; ++j )
+                {
+                    const float t = float( j ) / float( n ); T.m_Pts.push_back( Add( vec3{ 0, t * H, 0 }, Mul( Lean, Curve( t ) * H ) ) );
+                    if( j == 0 ) T.m_Pts.push_back( { 0, 0.01f * H, 0 } );     // a first step straight up, so a bent trunk still stands flat on the floor
+                }
+                Limbs.push_back( std::move( T ) );
+            }
+            for( std::size_t iParent = 0; iParent < Limbs.size(); ++iParent )
+            {
+                const int Level = Limbs[iParent].m_Level; if( Level >= D.m_Levels ) continue;
+                const int   n     = int( D.m_Branches[std::size_t( Level )] );
+                const float From  = Level == 0 ? D.m_First : 0.3f, ParentLen = Length( Limbs[iParent] );
+                const float Turn0 = Rnd() * 2 * pi_v;
+                for( int c = 0; c < n; ++c )
+                {
+                    const limb& Pa = Limbs[iParent];
+                    const float u = ( float( c ) + 0.5f + ( Rnd() - 0.5f ) * 0.6f ) / float( n ), t = From + ( 0.95f - From ) * u;
+                    vec3 Pos, Dir; At( Pa, t, Pos, Dir );
+                    // away from the parent by the level's angle, round it by the golden angle so neighbours do not line up
+                    const vec3  Side  = std::abs( Dir[1] ) < 0.9f ? Norm( Cross( { 0, 1, 0 }, Dir ) ) : Norm( Cross( { 1, 0, 0 }, Dir ) ), Up = Cross( Dir, Side );
+                    const float Round = Turn0 + float( c ) * 2.39996f + ( Rnd() - 0.5f ) * 0.5f;
+                    const float Away  = D.m_Angle[std::size_t( Level )] * ( 0.85f + 0.3f * Rnd() ) * pi_v / 180.0f;
+                    const vec3  Out   = Add( Mul( Side, std::cos( Round ) ), Mul( Up, std::sin( Round ) ) );
+                    const vec3  Go    = Norm( Add( Mul( Dir, std::cos( Away ) ), Mul( Out, std::sin( Away ) ) ) );
+                    // shorter towards the parent's tip, which gives the crown its shape
+                    const float L     = ParentLen * D.m_Length[std::size_t( Level )] * ( 1.0f - 0.55f * u ) * ( 0.8f + 0.4f * Rnd() );
+                    // the curve lifts a branch: sideways means towards the sky, as far as that is across the branch
+                    vec3 Lift = Sub( vec3{ 0, 1, 0 }, Mul( Go, Go[1] ) ); Lift = Len( Lift ) > 1e-3f ? Norm( Lift ) : Out;
+                    limb Ch; Ch.m_Level = Level + 1;
+                    const float ParentR = Pa.m_R0 + ( Pa.m_R1 - Pa.m_R0 ) * t;
+                    Ch.m_R0 = ParentR * 0.62f; Ch.m_R1 = Ch.m_R0 * D.m_Tip;
+                    const int Segs = Level == 0 ? 3 : 2;
+                    for( int j = 0; j <= Segs; ++j ) { const float s = float( j ) / float( Segs ); Ch.m_Pts.push_back( Add( Add( Pos, Mul( Go, L * s ) ), Mul( Lift, Curve( s ) * L ) ) ); }
+                    Limbs.push_back( std::move( Ch ) );
+                }
+            }
+
+            // The whole tree is made to fit the box it was promised: as tall as Size says, or smaller when it would be too wide
+            float Top = 1e-6f, Wide[2] = { 1e-6f, 1e-6f }, Low = 0;
+            for( auto& L : Limbs ) for( auto& P : L.m_Pts )
+            {
+                Top = std::max( Top, P[1] + L.m_R1 ); Low = std::min( Low, P[1] );
+                Wide[0] = std::max( Wide[0], std::abs( P[0] ) + L.m_R0 ); Wide[1] = std::max( Wide[1], std::abs( P[2] ) + L.m_R0 );
+            }
+            const float Fit = std::min( { H / Top, Size[0] * 0.5f / Wide[0], Size[2] * 0.5f / Wide[1] } );
+            if( Low < -0.02f * H ) return std::format( "a branch of it ends {:.2f} m under its own foot; lower Arg angle, or raise the second number of Arg trunk so the first branch leaves higher", -Low * Fit );
+            const vec3  Foot = { 0, -H * 0.5f, 0 };
+            for( auto& L : Limbs )
+            {
+                for( auto& P : L.m_Pts ) P = Add( Foot, Mul( P, Fit ) );
+                const int Sides = std::max( 3, D.m_Sides - 2 * L.m_Level );
+                Tube( M, L.m_Pts, L.m_R0 * Fit, 0, Sides, L.m_R1 / L.m_R0 );
+            }
+            M.m_Stretches.clear();      // (a tube's stretches are for touching at the tube's own thickness: a tree touches with its box)
+            Branches = int( Limbs.size() );
+            return {};
+        }
+    }
+
     // -> true and the value, or false and why
     inline bool Formula( const std::string& Text, const std::map<std::string, float>& Values, float& Out, std::string& Why )
     {
@@ -1512,7 +1619,7 @@ namespace xparts
             if( auto It = Args.find( "if" ); It != Args.end() )
             {
                 float v = 1; if( !Number( It->second, v, Where + ", Arg if" ) ) continue;
-                if( v == 0 ) { Allowed( { "sides", "top", "profile", "sweep", "path", "bend", "section", "bevel", "hole", "taper", "turn" } ); continue; }
+                if( v == 0 ) { Allowed( { "sides", "top", "profile", "sweep", "path", "bend", "section", "bevel", "round", "hole", "taper", "turn", "seed", "levels", "trunk", "branches", "angle", "length" } ); continue; }
             }
 
             vec3 Size = {}, Pos = {}, Rot = {};
@@ -1682,8 +1789,40 @@ namespace xparts
                 }
                 if( Ok ) { Tube( Mesh, Points, Size[0] * 0.5f, Bend, Sides, Taper, TurnS ); EndA = Points.front(); EndB = Points.back(); }
             }
+            else if( P.m_Shape == "tree" )
+            {
+                Allowed( { "seed", "levels", "sides", "trunk", "branches", "angle", "length", "bend" } );
+                details::tree_desc D;
+                D.m_Seed   = int( ArgNumber( "seed", 1, 1, 99999 ) );
+                D.m_Levels = int( ArgNumber( "levels", 2, 1, 4 ) );
+                D.m_Sides  = int( ArgNumber( "sides", 8, 3, 24 ) );
+                // A list: numbers or formulas with a space between them (so a formula in a list has no spaces of its own)
+                auto ArgList = [&]( const char* pName, std::vector<float>& Out, std::size_t Least, std::size_t Most, float Lo, float Hi, const char* pWhat )
+                {
+                    auto It = Args.find( pName ); if( It == Args.end() ) return;
+                    std::vector<float> L;
+                    for( auto& W : Words( It->second ) ) { float v = 0; if( !Number( W, v, std::format( "{}, Arg {}", Where, pName ) ) ) { Ok = false; return; } L.push_back( v ); }
+                    if( L.size() < Least || L.size() > Most ) { Bad( std::format( "{}: Arg {} has {} number{}, and it needs {}: {}", Where, pName, L.size(), L.size() == 1 ? "" : "s", Least == Most ? std::format( "{}", Least ) : std::format( "{} to {}", Least, Most ), pWhat ) ); Ok = false; return; }
+                    for( float v : L ) if( v < Lo || v > Hi ) { Bad( std::format( "{}: Arg {} holds {}, and each number must be {} to {}: {}", Where, pName, v, Lo, Hi, pWhat ) ); Ok = false; return; }
+                    Out = std::move( L );
+                };
+                const std::size_t nL = std::size_t( D.m_Levels );
+                std::vector<float> Trunk = { D.m_Radius, D.m_First, D.m_Tip };
+                ArgList( "trunk",    Trunk,        3, 3, 0.005f, 0.9f, "the trunk's radius at the floor as a part of the height, where the first branch leaves as a part of the height, a tip's thickness as a part of its start" );
+                ArgList( "branches", D.m_Branches, nL, 4, 1, 8,        "how many children a limb has, one number for each level" );
+                ArgList( "angle",    D.m_Angle,    nL, 4, 5, 120,      "degrees a child leaves its parent at, one number for each level" );
+                ArgList( "length",   D.m_Length,   nL, 4, 0.1f, 1,     "a child's length as a part of its parent's (a child is not longer than its parent), one number for each level" );
+                ArgList( "bend",     D.m_Bend,     3, 8, -0.5f, 0.5f,  "the curve: how far sideways the limb is at even places from root to tip, as a part of its length" );
+                D.m_Radius = Trunk[0]; D.m_First = Trunk[1]; D.m_Tip = Trunk[2];
+                if( Ok && D.m_Radius > 0.2f ) { Bad( std::format( "{}: Arg trunk's radius is {} of the height; a trunk is at most 0.2 of it", Where, D.m_Radius ) ); Ok = false; }
+                if( Ok )
+                {
+                    int nBranches = 0;
+                    if( const std::string Why = details::Tree( Mesh, Size, D, nBranches ); !Why.empty() ) { Bad( std::format( "{}: {}", Where, Why ) ); Ok = false; }
+                }
+            }
             else if( P.m_Shape == "use" ) { Bad( std::format( "{}: the file it uses was not read (a use is taken apart when the file is loaded)", Where ) ); Ok = false; }
-            else { Bad( std::format( "{}: shape '{}' is not known (box, wedge, cyl, sphere, ring, lathe, plate, tube, use)", Where, P.m_Shape ) ); Ok = false; }
+            else { Bad( std::format( "{}: shape '{}' is not known (box, wedge, cyl, sphere, ring, lathe, plate, tube, tree, use)", Where, P.m_Shape ) ); Ok = false; }
 
             // A part with the Arg cuts takes away: it is not in the model, its shape is taken out of the parts the Arg names
             const bool isCutter = Args.count( "cuts" ) != 0;

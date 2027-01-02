@@ -80,6 +80,7 @@ any number between Min and Max, also 4.5: a parameter that counts things needs `
 | `lathe` | the box the turned shape fills: width, height, depth | `profile` (required): the name of an outline. `sides` (default 24). `sweep`: degrees, under 360 for a part of a turn |
 | `plate` | width, height, thickness (Z) | `profile` (required): the name of an outline in the Profile record. The outline is drawn on the plate's face and pushed through its thickness: a gable, an arch, a bracket, a letter |
 | `tube` | its thickness, then `"0" "0"` | `path` (required): the name of a path. `bend`: the radius corners are rounded with, 0 for sharp. `sides` (default 12). `taper`: the thickness at the far end as a part of the thickness at the start (0.5 ends half as thick; default 1). `turn`: degrees the section is turned round the tube |
+| `tree` | the box the tree stays in: width, height, depth | a bare tree, see "A tree" below. `seed`, `levels` (1 to 4, default 2), `sides` (default 8), and the lists `trunk`, `branches`, `angle`, `length`, `bend` |
 | `use` | `"0" "0" "0"`: the used model has its own size | `file` (required): another parts file. Every other Arg sets one input of that file. See "Using another parts file as a part" |
 
 Every shape also has the Arg `if`: the part is only there when the formula is not 0 (for a part that a parameter switches on).
@@ -95,6 +96,32 @@ or 8 flat strips (`round` 1, the default, is the plain cut). Use it where the ed
 cushion, a bar of soap, a river stone, a moulded case; 2 or 4 strips are enough for most. For the few millimetres of a
 furniture edge the plain bevel looks the same and costs far less. A rounded box has 12 x (round + 1) x (round + 1)
 triangles: 108 for 2 strips, 300 for 4, 972 for 8. `round` without a `bevel`, or another number of strips, is refused in words.
+
+**A tree.** `Shape "tree"` is a trunk and up to four levels of branches, without leaves for now. It is one part like any
+other: sliders, the checker, the budget, Undo. Its foot stands on the middle of the bottom of its box, and the tree is made
+to fit the box: as tall as `Size` says, or smaller when it would be too wide, so another seed never breaks the file.
+
+```
+[ Part : 1 ]
+{ Name:s  Shape:s  Size:sss                        Pos:sss            Rot:sss      Mirror:s  On:s     Material:s }
+  "oak"   "tree"   "tall*0.9" "tall" "tall*0.9"    "0" "tall/2" "0"   "0" "0" "0"  "-"       "floor"  "bark"
+
+[ Arg : 7 ]
+{ Part:s  Name:s       Value:s }
+  "oak"   "seed"       "pick"                // which individual: a slider here gives another tree of the same kind
+  "oak"   "levels"     "3"                   // levels of branches on the trunk, 1 to 4
+  "oak"   "trunk"      "0.035 0.35 0.15"     // radius at the floor and where the first branch leaves (parts of the height), a tip's thickness (part of its start)
+  "oak"   "branches"   "5 3 3"               // how many children a limb has, one number for each level
+  "oak"   "angle"      "55 45 40"            // degrees a child leaves its parent at
+  "oak"   "length"     "0.5 0.55 0.5"        // a child's length as a part of its parent's, at most 1
+  "oak"   "bend"       "0 0.03 0.07 0.05"    // the curve: sideways at even places from root to tip, as a part of the length (3 to 8 numbers)
+```
+
+A list is numbers with a space between them; a formula in a list has no spaces of its own (`tall/20`, not `tall / 20`).
+The lists need one number for each level. The curve leans the trunk to a side the seed picks and lifts the branches towards
+the sky. The example above is 1,506 triangles (66 limbs); a fourth level about triples that, and `sides` is the cheapest
+saving. The checker refuses in words: a list that is too short, an angle above 120, a child longer than its parent, more than
+4 levels, a branch that ends under the tree's own foot. For touching and collision the tree counts as its box for now.
 
 **Where the corners of a round shape are.** `cyl`, `sphere`, `ring` and `lathe` have `sides` corners round their Y axis, evenly
 spaced, the first one on the part's +X side. A `cyl` with 6 sides has corners at 0, 60, 120 ... degrees and its flat faces in
